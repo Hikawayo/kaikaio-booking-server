@@ -1,7 +1,7 @@
 import { assert } from 'egg-mock/bootstrap';
 import { generateKeyPairSync } from 'node:crypto';
 import jwt from 'jsonwebtoken';
-import { verifyAccessToken } from '../../../src/utils/jwt';
+import { normalizeAccessToken, verifyAccessToken } from '../../../src/utils/jwt';
 
 const { publicKey, privateKey } = generateKeyPairSync('rsa', {
   modulusLength: 2048,
@@ -22,6 +22,26 @@ const base64url = (value: string | Buffer) => Buffer.from(value)
   .replace(/\//g, '_');
 
 describe('test/app/utils/jwt.test.ts', () => {
+  describe('normalizeAccessToken()', () => {
+    it('keeps raw token unchanged', () => {
+      assert.strictEqual(normalizeAccessToken('raw-token'), 'raw-token');
+    });
+
+    it('strips Bearer prefix case-insensitively', () => {
+      assert.strictEqual(normalizeAccessToken('Bearer token-1'), 'token-1');
+      assert.strictEqual(normalizeAccessToken('bearer token-1'), 'token-1');
+      assert.strictEqual(normalizeAccessToken('  Bearer   token-1  '), 'token-1');
+    });
+
+    it('returns empty string for missing or null-like header', () => {
+      assert.strictEqual(normalizeAccessToken(undefined), '');
+      assert.strictEqual(normalizeAccessToken(null), '');
+      assert.strictEqual(normalizeAccessToken(''), '');
+      assert.strictEqual(normalizeAccessToken('null'), '');
+      assert.strictEqual(normalizeAccessToken('Bearer '), '');
+    });
+  });
+
   describe('verifyAccessToken()', () => {
     it('accepts a valid RS256 token', () => {
       const token = jwt.sign({ userid: 'user-1' }, privateKey, {

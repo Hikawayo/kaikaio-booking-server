@@ -1,7 +1,7 @@
 import { Service } from 'egg';
 import crypto from 'node:crypto';
 import dayjs from 'dayjs';
-import { verifyAccessToken } from '../utils/jwt';
+import { normalizeAccessToken, verifyAccessToken } from '../utils/jwt';
 
 export interface UserSessionRow {
   id: number;
@@ -35,7 +35,8 @@ export default class SessionService extends Service {
   }
 
   // 登记会话：幂等，尽力而为，任何异常都不阻断登录
-  async register(token: string, device?: string | null, ip?: string | null): Promise<void> {
+  async register(rawToken: string, device?: string | null, ip?: string | null): Promise<void> {
+    const token = normalizeAccessToken(rawToken);
     if (!token || !this.checkDatabase()) return;
     const { app } = this;
 
@@ -87,7 +88,8 @@ export default class SessionService extends Service {
   }
 
   // 按 token 精确撤销（兼容无 jti 的 token），返回受影响行数
-  async revokeByToken(token: string): Promise<number> {
+  async revokeByToken(rawToken: string): Promise<number> {
+    const token = normalizeAccessToken(rawToken);
     if (!token || !this.checkDatabase()) return 0;
     const { app } = this;
     try {
@@ -167,9 +169,10 @@ export default class SessionService extends Service {
   }
 
   // 校验 token 是否仍有效：未登记行放行（历史/未登记 token 不受影响），DB 异常 fail-open
-  async isActive(userId: string | number, decoded: any, token: string): Promise<boolean> {
+  async isActive(userId: string | number, decoded: any, rawToken: string): Promise<boolean> {
     void userId;
     void decoded;
+    const token = normalizeAccessToken(rawToken);
     if (!token || !this.checkDatabase()) return true;
     const { app } = this;
     try {

@@ -1,18 +1,18 @@
 import { Context } from 'egg';
-import { verifyAccessToken, VerifyAccessTokenOptions } from '../utils/jwt';
+import { normalizeAccessToken, verifyAccessToken, VerifyAccessTokenOptions } from '../utils/jwt';
 
 export default function jwtErr(options: { secret: string } & VerifyAccessTokenOptions): any {
   return async function jwtErrMiddleware(ctx: Context, next: () => Promise<any>): Promise<void> {
-    const token = ctx.request.header.authorization;
-    if (token !== 'null' && token) {
+    const token = normalizeAccessToken(ctx.request.header.authorization);
+    if (token) {
       try {
-        const decoded = verifyAccessToken(token as string, options.secret, {
+        const decoded = verifyAccessToken(token, options.secret, {
           issuer: options.issuer,
           audience: options.audience,
         });
         const decodedAny = decoded as any;
         const userId = decodedAny.userid || decodedAny.id;
-        const active = await ctx.service.session.isActive(userId, decoded, token as string);
+        const active = await ctx.service.session.isActive(userId, decoded, token);
         if (!active) {
           if (ctx.request.files?.length) await ctx.cleanupRequestFiles();
           ctx.status = 401;

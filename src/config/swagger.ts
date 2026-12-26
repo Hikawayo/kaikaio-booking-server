@@ -46,6 +46,7 @@ export default (): SwaggerOptions => {
             type: 'http',
             scheme: 'bearer',
             bearerFormat: 'JWT',
+            description: '支持 `Authorization: Bearer <token>` 或裸 token `Authorization: <token>`',
           },
         },
         schemas: {

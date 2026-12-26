@@ -85,6 +85,20 @@ describe('test/app/service/session.test.ts', () => {
         assert.strictEqual(active, true);
       });
 
+      it('should hash raw token when header has Bearer prefix', async () => {
+        let capturedParams: any[] = [];
+        mock(app, 'mysql', {
+          query: async (sql: string, params: any[]) => {
+            capturedParams = params;
+            return [{ revoked: 0 }];
+          },
+        });
+
+        const active = await ctx.service.session.isActive('u-1', { userid: 'u-1' }, 'Bearer active-token');
+        assert.strictEqual(active, true);
+        assert.deepStrictEqual(capturedParams, [ sha256('active-token') ]);
+      });
+
       it('should fail open when database throws', async () => {
         mock(app, 'mysql', {
           query: async () => {
@@ -109,6 +123,20 @@ describe('test/app/service/session.test.ts', () => {
         });
 
         const affected = await ctx.service.session.revokeByToken('token-x');
+        assert.strictEqual(affected, 1);
+        assert.deepStrictEqual(capturedParams, [ sha256('token-x') ]);
+      });
+
+      it('should strip Bearer prefix when revoking by token', async () => {
+        let capturedParams: any[] = [];
+        mock(app, 'mysql', {
+          query: async (sql: string, params: any[]) => {
+            capturedParams = params;
+            return { affectedRows: 1 };
+          },
+        });
+
+        const affected = await ctx.service.session.revokeByToken('Bearer token-x');
         assert.strictEqual(affected, 1);
         assert.deepStrictEqual(capturedParams, [ sha256('token-x') ]);
       });

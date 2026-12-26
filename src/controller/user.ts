@@ -1,7 +1,7 @@
 import { Controller } from 'egg';
 import { User, ApiResponse } from '../types';
 import { getUploadUserId, processUploadFile, UploadError } from '../utils/upload';
-import { verifyAccessToken } from '../utils/jwt';
+import { normalizeAccessToken, verifyAccessToken } from '../utils/jwt';
 
 const defaultAvatar = 'http://s.yezgea02.com/1615973940679/WeChat77d6d2ac093e24b8013f40d1f2fa98a2.png';
 
@@ -413,7 +413,7 @@ export default class UserController extends Controller {
     };
 
     try {
-      const token = ctx.request.header.authorization as string;
+      const token = normalizeAccessToken(ctx.request.header.authorization);
       const user_id = ctx.state.user.userid;
       if (!user_id) return;
       const userInfo = await ctx.service.user.getUserById(user_id);
@@ -495,7 +495,7 @@ export default class UserController extends Controller {
     const { ctx, app } = this;
     const { authorization } = ctx.request.header;
     try {
-      verifyAccessToken(authorization as string, app.config.jwt.secret, {
+      verifyAccessToken(normalizeAccessToken(authorization), app.config.jwt.secret, {
         issuer: app.config.jwt.verify?.issuer,
         audience: app.config.jwt.verify?.audience,
       });
@@ -719,6 +719,18 @@ export default class UserController extends Controller {
    *     tags: [User]
    *     security:
    *       - BearerAuth: []
+   *     requestBody:
+   *       required: true
+   *       content:
+   *         application/json:
+   *           schema:
+   *             type: object
+   *             required:
+   *               - refreshToken
+   *             properties:
+   *               refreshToken:
+   *                 type: string
+   *                 description: 刷新令牌（远程用户服务登出必填）
    *     responses:
    *       200:
    *         description: 登出成功
@@ -726,11 +738,25 @@ export default class UserController extends Controller {
    *           application/json:
    *             schema:
    *               $ref: '#/components/schemas/ApiResponse'
+   *       400:
+   *         description: 缺少 refreshToken
    */
   async logout(): Promise<void> {
     const { ctx, app } = this;
 
     try {
+      const body = (ctx.request.body || {}) as { refreshToken?: string };
+      const refreshToken = typeof body.refreshToken === 'string' ? body.refreshToken.trim() : '';
+      if (!refreshToken) {
+        ctx.status = 400;
+        ctx.body = {
+          code: 400,
+          msg: '缺少 refreshToken，无法完成登出',
+          data: null,
+        } as ApiResponse;
+        return;
+      }
+
       const remoteServiceUrl = process.env.REMOTE_USER_SERVICE_URL || 'http://127.0.0.1:4000';
       const remoteResponse = await app.curl(`${remoteServiceUrl}/api/user/logout`, {
         method: 'POST',
@@ -751,7 +777,7 @@ export default class UserController extends Controller {
     } finally {
       // 无论远程成功与否都撤销本地会话，登出语义以本地为准
       try {
-        const token = ctx.request.header.authorization as string;
+        const token = normalizeAccessToken(ctx.request.header.authorization);
         await ctx.service.session.revokeByToken(token);
       } catch (error: any) {
         console.log(error, '=> logout local revoke error');
@@ -942,6 +968,18 @@ export default class UserController extends Controller {
    *     tags: [User]
    *     security:
    *       - BearerAuth: []
+   *     requestBody:
+   *       required: true
+   *       content:
+   *         application/json:
+   *           schema:
+   *             type: object
+   *             required:
+   *               - refreshToken
+   *             properties:
+   *               refreshToken:
+   *                 type: string
+   *                 description: 刷新令牌（远程用户服务登出必填）
    *     responses:
    *       200:
    *         description: 已全部下线
@@ -961,9 +999,23 @@ export default class UserController extends Controller {
    *                   properties:
    *                     revoked:
    *                       type: integer
+   *       400:
+   *         description: 缺少 refreshToken
    */
   async logoutAll(): Promise<void> {
     const { ctx, app } = this;
+
+    const body = (ctx.request.body || {}) as { refreshToken?: string };
+    const refreshToken = typeof body.refreshToken === 'string' ? body.refreshToken.trim() : '';
+    if (!refreshToken) {
+      ctx.status = 400;
+      ctx.body = {
+        code: 400,
+        msg: '缺少 refreshToken，无法完成全端下线',
+        data: null,
+      } as ApiResponse;
+      return;
+    }
 
     const userId = ctx.state.user.userid || ctx.state.user.id;
     const revoked = userId ? await ctx.service.session.revokeAll(userId) : 0;

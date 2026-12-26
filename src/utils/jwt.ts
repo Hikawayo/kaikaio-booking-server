@@ -9,6 +9,14 @@ export interface VerifyAccessTokenOptions {
   audience?: jwt.VerifyOptions['audience'];
 }
 
+// 从 Authorization 头提取 token：兼容裸 token 与 `Bearer <token>` 两种写法
+export function normalizeAccessToken(header?: string | null): string {
+  if (!header) return '';
+  const trimmed = header.trim();
+  if (!trimmed || trimmed === 'null') return '';
+  return trimmed.replace(/^Bearer(?:\s+|$)/i, '').trim();
+}
+
 // 统一 access token 验签入口：固定 RS256；配置了 issuer / audience 时强制校验对应声明
 export function verifyAccessToken(
   token: string,

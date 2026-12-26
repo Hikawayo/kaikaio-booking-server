@@ -43,6 +43,55 @@ describe('test/app/middleware/jwtErr.test.ts', () => {
       assert(ctx.status !== 401);
     });
 
+    it('should accept token with Bearer prefix', async () => {
+      const next = async () => {
+        nextCalled = true;
+      };
+
+      ctx.request.header = {
+        authorization: `Bearer ${createToken()}`,
+      };
+
+      const handler = jwtErr({ secret: app.config.jwt.secret });
+      await handler(ctx, next);
+
+      assert(nextCalled === true);
+      assert(ctx.status !== 401);
+    });
+
+    it('should accept token with lowercase bearer prefix', async () => {
+      const next = async () => {
+        nextCalled = true;
+      };
+
+      ctx.request.header = {
+        authorization: `bearer ${createToken()}`,
+      };
+
+      const handler = jwtErr({ secret: app.config.jwt.secret });
+      await handler(ctx, next);
+
+      assert(nextCalled === true);
+      assert(ctx.status !== 401);
+    });
+
+    it('should reject Bearer header without token', async () => {
+      const next = async () => {
+        nextCalled = true;
+      };
+
+      ctx.request.header = {
+        authorization: 'Bearer ',
+      };
+
+      const handler = jwtErr({ secret: app.config.jwt.secret });
+      await handler(ctx, next);
+
+      assert(nextCalled === false);
+      assert(ctx.status === 401);
+      assert(ctx.body.code === 401);
+    });
+
     it('should return 401 when token is invalid/expired', async () => {
       const expired = app.jwt.sign(
         { userid: 1 },

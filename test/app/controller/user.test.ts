@@ -1,4 +1,5 @@
 import { app, mock, assert } from 'egg-mock/bootstrap';
+import { createHash } from 'node:crypto';
 
 describe('test/app/controller/user.test.ts', () => {
   describe('UserController', () => {
@@ -396,6 +397,21 @@ describe('test/app/controller/user.test.ts', () => {
         assert(res.body.code === 200);
       });
 
+      it('should return 200 for valid token with Bearer prefix', async () => {
+        const token = app.jwt.sign(
+          { id: 1, username: 'test' },
+          app.config.jwt.secret,
+          { expiresIn: '1h' }
+        );
+
+        const res = await app.httpRequest()
+          .post('/api/user/verify')
+          .set('Authorization', `Bearer ${token}`);
+
+        assert(res.status === 200);
+        assert(res.body.code === 200);
+      });
+
       it('should return 401 for invalid token', async () => {
         const res = await app.httpRequest()
           .post('/api/user/verify')
@@ -532,13 +548,47 @@ describe('test/app/controller/user.test.ts', () => {
         const res = await app.httpRequest()
           .post('/api/user/logout/all')
           .set('Authorization', token)
-          .send({});
+          .send({ refreshToken: 'refresh-token' });
 
         assert(res.status === 200);
         assert(res.body.code === 200);
         assert(res.body.msg === '已全部下线');
         assert(res.body.data.revoked === 3);
         assert(remoteCalled === true);
+      });
+
+      it('should return 400 with clear message when refreshToken is missing', async () => {
+        const token = app.jwt.sign(
+          { id: 1, userid: 'u-1', username: 'test' },
+          app.config.jwt.secret,
+          { expiresIn: '1h' }
+        );
+        let remoteCalled = false;
+        let revokeCalled = false;
+        mock(app, 'curl', async () => {
+          remoteCalled = true;
+          return { status: 200, data: { code: 200 } };
+        });
+        mock(app, 'mysql', {
+          query: async (sql: string) => {
+            if (sql.includes('UPDATE user_session SET revoked = 1')) {
+              revokeCalled = true;
+              return { affectedRows: 3 };
+            }
+            return [];
+          },
+        });
+
+        const res = await app.httpRequest()
+          .post('/api/user/logout/all')
+          .set('Authorization', token)
+          .send({});
+
+        assert(res.status === 400);
+        assert(res.body.code === 400);
+        assert(res.body.msg === '缺少 refreshToken，无法完成全端下线');
+        assert(remoteCalled === false);
+        assert(revokeCalled === false);
       });
     });
 
@@ -562,13 +612,43 @@ describe('test/app/controller/user.test.ts', () => {
         const res = await app.httpRequest()
           .post('/api/user/logout')
           .set('Authorization', 'local-logout-token')
-          .send({});
+          .send({ refreshToken: 'refresh-token' });
 
         assert(res.status === 200);
         assert(res.body.code === 200);
         assert(revokedParams);
         assert.strictEqual(revokedParams!.length, 1);
         assert.strictEqual(revokedParams![0].length, 64);
+      });
+
+      it('should revoke local session when Authorization uses Bearer prefix', async () => {
+        let revokedParams: any[] | null = null;
+        mock(app, 'curl', async () => ({
+          status: 200,
+          data: { code: 200, msg: '登出成功' },
+        }));
+        mock(app, 'mysql', {
+          query: async (sql: string, params: any[]) => {
+            if (sql.includes('UPDATE user_session SET revoked = 1 WHERE token_hash = ?')) {
+              revokedParams = params;
+              return { affectedRows: 1 };
+            }
+            return [];
+          },
+        });
+
+        const res = await app.httpRequest()
+          .post('/api/user/logout')
+          .set('Authorization', 'Bearer local-logout-token')
+          .send({ refreshToken: 'refresh-token' });
+
+        assert(res.status === 200);
+        assert(res.body.code === 200);
+        assert(revokedParams);
+        assert.strictEqual(
+          revokedParams![0],
+          createHash('sha256').update('local-logout-token').digest('hex')
+        );
       });
 
       it('should still revoke local session when remote logout fails', async () => {
@@ -589,10 +669,39 @@ describe('test/app/controller/user.test.ts', () => {
         const res = await app.httpRequest()
           .post('/api/user/logout')
           .set('Authorization', 'local-logout-token')
-          .send({});
+          .send({ refreshToken: 'refresh-token' });
 
         assert(res.status === 200);
         assert(res.body.code === 500);
+        assert(revoked === true);
+      });
+
+      it('should return 400 with clear message when refreshToken is missing but still revoke local session', async () => {
+        let remoteCalled = false;
+        let revoked = false;
+        mock(app, 'curl', async () => {
+          remoteCalled = true;
+          return { status: 200, data: { code: 200 } };
+        });
+        mock(app, 'mysql', {
+          query: async (sql: string) => {
+            if (sql.includes('UPDATE user_session SET revoked = 1 WHERE token_hash = ?')) {
+              revoked = true;
+              return { affectedRows: 1 };
+            }
+            return [];
+          },
+        });
+
+        const res = await app.httpRequest()
+          .post('/api/user/logout')
+          .set('Authorization', 'local-logout-token')
+          .send({});
+
+        assert(res.status === 400);
+        assert(res.body.code === 400);
+        assert(res.body.msg === '缺少 refreshToken，无法完成登出');
+        assert(remoteCalled === false);
         assert(revoked === true);
       });
     });
