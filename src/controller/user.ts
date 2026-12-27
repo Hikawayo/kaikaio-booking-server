@@ -3,7 +3,8 @@ import { User, ApiResponse } from '../types';
 import { getUploadUserId, processUploadFile, UploadError } from '../utils/upload';
 import { normalizeAccessToken, verifyAccessToken } from '../utils/jwt';
 
-const defaultAvatar = 'http://s.yezgea02.com/1615973940679/WeChat77d6d2ac093e24b8013f40d1f2fa98a2.png';
+// 默认头像留空：外部示例图（s.yezgea02.com）已失效（404），客户端对空头像会显示用户名首字母占位（issue #37）
+const defaultAvatar = '';
 
 export default class UserController extends Controller {
   /**
