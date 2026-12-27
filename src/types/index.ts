@@ -84,7 +84,7 @@ export interface BillType {
 // 账本类型
 export interface Book {
   id?: number;
-  user_id: number;
+  user_id: string | number;
   name: string;
   description?: string;
 }

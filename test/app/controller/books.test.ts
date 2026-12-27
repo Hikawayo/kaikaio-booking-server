@@ -22,14 +22,19 @@ describe('test/app/controller/books.test.ts', () => {
       });
 
       it('should add book successfully', async () => {
+        const userId = '5fbb8236c24a73ef1f810ba4';
         const token = app.jwt.sign(
-          { id: 1, userid: 1, username: 'test' },
+          { id: userId, userid: userId, username: 'test' },
           app.config.jwt.secret,
           { expiresIn: '1h' }
         );
 
+        let captured: { table: string; params: any } | undefined;
         mock(app, 'mysql', {
-          insert: async () => ({ affectedRows: 1, insertId: 1 }),
+          insert: async (table: string, params: any) => {
+            captured = { table, params };
+            return { affectedRows: 1, insertId: 1 };
+          },
         });
 
         const res = await app.httpRequest()
@@ -40,6 +45,8 @@ describe('test/app/controller/books.test.ts', () => {
         assert(res.status === 200);
         assert(res.body.code === 200);
         assert(res.body.msg === '请求成功');
+        assert(captured?.table === 'books');
+        assert(captured?.params.user_id === userId);
       });
 
       it('should return error when add fails', async () => {
