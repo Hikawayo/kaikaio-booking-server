@@ -19,6 +19,7 @@ interface ListParams {
   pageNum?: number;
   pageSize?: number;
   isAll?: boolean;
+  withSummary?: boolean;
   type_id?: string | number;
 }
 
@@ -171,6 +172,7 @@ export default class BillService extends Service {
     pageNum = 1,
     pageSize = 10,
     isAll = false,
+    withSummary = true,
     type_id = '',
   }: ListParams): Promise<BillListResult | null> {
     if (!this.checkDatabase()) return null;
@@ -240,13 +242,19 @@ export default class BillService extends Service {
     `;
 
     try {
-      // 四条 SQL 无数据依赖，并行发出减少串行往返；任一失败整体失败（与原串行行为一致）
-      const [ result, total, expenseTotal, incomeTotal ] = await Promise.all([
+      // 默认返回汇总（兼容旧客户端）；后续页 withSummary=false 时只查分页列表与总数，跳过两次全量 SUM 聚合
+      const queries: Promise<any>[] = [
         app.mysql.query<Bill[]>(sql, params),
         app.mysql.query<{ 'COUNT(*)': number }[]>(totalSql, totalParams),
-        app.mysql.query<{ 'SUM(amount)': number }[]>(expenseSql, expenseParams),
-        app.mysql.query<{ 'SUM(amount)': number }[]>(inComeSql, incomeParams),
-      ]);
+      ];
+      if (withSummary) {
+        queries.push(
+          app.mysql.query<{ 'SUM(amount)': number }[]>(expenseSql, expenseParams),
+          app.mysql.query<{ 'SUM(amount)': number }[]>(inComeSql, incomeParams)
+        );
+      }
+      // 无数据依赖的 SQL 并行发出减少串行往返；任一失败整体失败（与原串行行为一致）
+      const [ result, total, expenseTotal = [], incomeTotal = [] ] = await Promise.all(queries);
       const normalizedResult = result.map((row: any) => ({
         ...row,
         pay_type: normalizePayType(row.pay_type),

@@ -71,6 +71,46 @@ describe('test/app/controller/bill.test.ts', () => {
         assert(mainSql.includes('LEFT JOIN type'));
         assert.strictEqual(res.body.data.list[0].bills[0].type_name, '餐饮新名');
       });
+
+      it('should skip SUM aggregation when with_summary=0 and keep summary by default (#44)', async () => {
+        const token = createToken(1);
+        let sumQueryCount = 0;
+        mock(app, 'mysql', {
+          query: async (sql: string) => {
+            if (sql.includes('SELECT COUNT(*)')) return [{ 'COUNT(*)': 25 }];
+            if (sql.includes('SUM(amount)')) {
+              sumQueryCount++;
+              return [{ 'SUM(amount)': 999 }];
+            }
+            return [
+              { id: 1, pay_type: '1', amount: 50, date: '2026-03-01', type_id: '1', type_name: '餐饮', remark: '午餐' },
+            ];
+          },
+        });
+
+        const skipped = await app.httpRequest()
+          .get('/api/bill/list')
+          .set('Authorization', token)
+          .query({ start: '2026-01-01', end: '2026-12-31', page: 2, page_size: 10, with_summary: 0 });
+        assert.strictEqual(skipped.status, 200);
+        assert.strictEqual(skipped.body.code, 200);
+        assert.strictEqual(sumQueryCount, 0);
+        assert.strictEqual(skipped.body.data.totalPage, 3);
+        assert.strictEqual(skipped.body.data.totalExpense, 0);
+        assert.strictEqual(skipped.body.data.totalIncome, 0);
+        assert.strictEqual(skipped.body.data.list.length, 1);
+
+        // 旧客户端不传 with_summary：保持返回收支汇总
+        const compat = await app.httpRequest()
+          .get('/api/bill/list')
+          .set('Authorization', token)
+          .query({ start: '2026-01-01', end: '2026-12-31', page: 1, page_size: 10 });
+        assert.strictEqual(compat.status, 200);
+        assert.strictEqual(compat.body.code, 200);
+        assert.strictEqual(sumQueryCount, 2);
+        assert.strictEqual(compat.body.data.totalExpense, 999);
+        assert.strictEqual(compat.body.data.totalIncome, 999);
+      });
     });
 
     describe('getEarliestItemDate()', () => {

@@ -249,6 +249,45 @@ describe('test/app/service/bill.test.ts', () => {
         assert(mainSql.includes('ORDER BY b.date'));
         assert(!mainSql.includes('UNIX_TIMESTAMP('));
       });
+
+      it('should skip SUM aggregation when withSummary is false (#44)', async () => {
+        const capturedSqls: string[] = [];
+        mock(app, 'mysql', {
+          query: async (sql: string) => {
+            capturedSqls.push(sql);
+            if (sql.includes('COUNT(*)')) return [{ 'COUNT(*)': 25 }];
+            if (sql.includes('SUM(amount)')) return [{ 'SUM(amount)': 999 }];
+            return [{
+              id: 1,
+              pay_type: '1',
+              amount: '10.00',
+              date: '2026-01-15',
+              type_id: '1',
+              type_name: '餐饮',
+              remark: '午餐',
+            }];
+          },
+        });
+
+        const result = await ctx.service.bill.list({
+          id: 1,
+          start: '2026-01-01',
+          end: '2026-12-31',
+          pageNum: 2,
+          pageSize: 10,
+          withSummary: false,
+        });
+
+        assert(result);
+        assert.strictEqual(capturedSqls.length, 2);
+        assert(capturedSqls.some(sql => sql.includes('LEFT JOIN type')));
+        assert(capturedSqls.some(sql => sql.includes('COUNT(*)')));
+        assert(!capturedSqls.some(sql => sql.includes('SUM(amount)')));
+        assert.deepStrictEqual(result.expenseTotal, []);
+        assert.deepStrictEqual(result.incomeTotal, []);
+        assert.strictEqual(result.total[0]['COUNT(*)'], 25);
+        assert.strictEqual(result.result.length, 1);
+      });
     });
 
     describe('typeBreakdown()', () => {

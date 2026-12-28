@@ -118,6 +118,12 @@ export default class BillController extends Controller {
    *           type: integer
    *           default: 0
    *         description: 账本ID，0=默认账本
+   *       - in: query
+   *         name: with_summary
+   *         schema:
+   *           type: string
+   *           default: '1'
+   *         description: 是否返回收支汇总（默认 1 兼容旧客户端）；传 0 跳过两次 SUM 聚合，仅返回分页列表与总数，建议第 2 页起传 0
    *     responses:
    *       200:
    *         description: 成功获取账单列表
@@ -154,6 +160,9 @@ export default class BillController extends Controller {
         return;
       }
       const bookIdParam = (ctx.query as any).book_id;
+      const withSummaryParam = (ctx.query as any).with_summary;
+      // 缺省返回汇总以兼容旧客户端；显式传 0/false 时跳过 SUM 聚合（后续页只查分页数据与总数）
+      const withSummary = ![ '0', 'false' ].includes(String(withSummaryParam).toLowerCase());
       const result = await ctx.service.bill.list({
         id: user_id,
         book_id: parseBookId(bookIdParam),
@@ -163,6 +172,7 @@ export default class BillController extends Controller {
         orderBy,
         pageNum: parseInt(page),
         pageSize: parseInt(page_size as string),
+        withSummary,
       });
 
       if (!result) {
@@ -177,8 +187,8 @@ export default class BillController extends Controller {
       const { result: list, total, expenseTotal, incomeTotal } = result;
 
       const totalNum = total[0]['COUNT(*)'] || 0;
-      const expenseReuslt = expenseTotal[0]['SUM(amount)'] || 0;
-      const incomeReuslt = incomeTotal[0]['SUM(amount)'] || 0;
+      const expenseReuslt = expenseTotal[0]?.['SUM(amount)'] || 0;
+      const incomeReuslt = incomeTotal[0]?.['SUM(amount)'] || 0;
 
       // 格式化：统一输出不带 Z 的本地日期时间字符串，避免非东八区客户端解析偏移一天
       const dateMap = new Map<string, any[]>();
