@@ -71,7 +71,7 @@ export default class BooksService extends Service {
     }
   }
 
-  // 删除账本：事务内先锁账本行，再把该账本账单迁回默认账本，最后删除账本
+  // 删除账本：事务内先锁账本行，再把该账本账单与预算迁回默认账本，最后删除账本
   async delete(
     id: number,
     user_id: number | string
@@ -94,6 +94,33 @@ export default class BooksService extends Service {
           [ user_id, id ]
         );
         const movedBills = Number(moveResult && moveResult.affectedRows) || 0;
+        // 预算迁回默认账本：先删除与默认账本唯一键冲突的行（保留默认账本已有预算），避免 1062 撞键
+        await tx.query(
+          `
+            DELETE b FROM budget b
+            JOIN budget keep ON keep.user_id = b.user_id AND keep.book_id = 0
+              AND keep.scope = b.scope AND keep.category_id = b.category_id
+            WHERE b.user_id = ? AND b.book_id = ?
+          `,
+          [ user_id, id ]
+        );
+        await tx.query(
+          'UPDATE budget SET book_id = 0 WHERE user_id = ? AND book_id = ?',
+          [ user_id, id ]
+        );
+        await tx.query(
+          `
+            DELETE bm FROM budget_monthly bm
+            JOIN budget_monthly keep ON keep.user_id = bm.user_id AND keep.book_id = 0
+              AND keep.month = bm.month AND keep.scope = bm.scope AND keep.category_id = bm.category_id
+            WHERE bm.user_id = ? AND bm.book_id = ?
+          `,
+          [ user_id, id ]
+        );
+        await tx.query(
+          'UPDATE budget_monthly SET book_id = 0 WHERE user_id = ? AND book_id = ?',
+          [ user_id, id ]
+        );
         const deleteResult = await tx.query(
           'DELETE FROM books WHERE id = ? AND user_id = ?',
           [ id, user_id ]
