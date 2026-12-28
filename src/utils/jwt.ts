@@ -36,3 +36,19 @@ export function verifyAccessToken(
 
   return jwt.verify(token, publicKey, verifyOptions) as JwtPayload;
 }
+
+// 刷新令牌验签：与 access token 使用相同算法/选项，仅接受 type=refresh，失败返回 null
+export function verifyRefreshToken(
+  token: string,
+  publicKey: string,
+  options: VerifyAccessTokenOptions = {}
+): JwtPayload | null {
+  if (!token) return null;
+  try {
+    const payload = verifyAccessToken(token, publicKey, options);
+    if ((payload as any).type !== 'refresh') return null;
+    return payload;
+  } catch {
+    return null;
+  }
+}

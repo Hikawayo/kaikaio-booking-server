@@ -1,7 +1,7 @@
 import { Controller } from 'egg';
 import { User, ApiResponse } from '../types';
 import { getUploadUserId, processUploadFile, UploadError } from '../utils/upload';
-import { normalizeAccessToken, verifyAccessToken } from '../utils/jwt';
+import { normalizeAccessToken, verifyAccessToken, verifyRefreshToken } from '../utils/jwt';
 
 // 默认头像留空：外部示例图（s.yezgea02.com）已失效（404），客户端对空头像会显示用户名首字母占位（issue #37）
 const defaultAvatar = '';
@@ -204,7 +204,8 @@ export default class UserController extends Controller {
             await ctx.service.session.register(
               token,
               (ctx.get('user-agent') || '').slice(0, 128),
-              ctx.ip
+              ctx.ip,
+              typeof data.refreshToken === 'string' ? data.refreshToken : undefined
             );
           } catch (error: any) {
             console.log(error, '=> login session register error');
@@ -679,6 +680,56 @@ export default class UserController extends Controller {
     const { ctx, app } = this;
 
     try {
+      const body = (ctx.request.body || {}) as { refreshToken?: string };
+      const refreshToken = typeof body.refreshToken === 'string' ? body.refreshToken.trim() : '';
+      if (!refreshToken) {
+        ctx.status = 400;
+        ctx.body = {
+          code: 400,
+          msg: '缺少 refreshToken，无法完成刷新',
+          data: null,
+        } as ApiResponse;
+        return;
+      }
+
+      let bound: { id: number; user_id: string; revoked: number } | null = null;
+      try {
+        bound = await ctx.service.session.findByRefreshToken(refreshToken);
+      } catch (error: any) {
+        console.log(error, '=> refresh findByRefreshToken error');
+        bound = null;
+      }
+
+      if (bound && Number(bound.revoked) === 1) {
+        ctx.status = 401;
+        ctx.body = {
+          code: 401,
+          msg: '登录已失效，请重新登录',
+          data: null,
+        } as ApiResponse;
+        return;
+      }
+
+      let payload: any = null;
+      if (!bound) {
+        payload = verifyRefreshToken(refreshToken, app.config.jwt.secret, {
+          issuer: app.config.jwt.verify?.issuer,
+          audience: app.config.jwt.verify?.audience,
+        });
+        if (payload && payload.userid) {
+          const state = await ctx.service.session.getUserSessionState(payload.userid);
+          if (state.total > 0 && state.active === 0) {
+            ctx.status = 401;
+            ctx.body = {
+              code: 401,
+              msg: '登录已失效，请重新登录',
+              data: null,
+            } as ApiResponse;
+            return;
+          }
+        }
+      }
+
       const remoteServiceUrl = process.env.REMOTE_USER_SERVICE_URL || 'http://127.0.0.1:4000';
       const remoteResponse = await app.curl(`${remoteServiceUrl}/api/user/refresh`, {
         method: 'POST',
@@ -690,6 +741,37 @@ export default class UserController extends Controller {
 
       if (remoteResponse.status >= 200 && remoteResponse.status < 300) {
         ctx.body = remoteResponse.data;
+
+        try {
+          const data: any = remoteResponse.data || {};
+          const newAccessToken = data.accessToken || data.token || (data.data && data.data.accessToken) || '';
+          const newRefreshToken = data.refreshToken || (data.data && data.data.refreshToken) || '';
+          if (newAccessToken) {
+            if (bound) {
+              await ctx.service.session.rotate(bound.id, newAccessToken, newRefreshToken || refreshToken);
+            } else if (payload && payload.userid) {
+              let activeRows: any[] = [];
+              try {
+                activeRows = await ctx.service.session.listActive(payload.userid);
+              } catch (error: any) {
+                console.log(error, '=> refresh listActive error');
+                activeRows = [];
+              }
+              if (Array.isArray(activeRows) && activeRows.length === 1) {
+                await ctx.service.session.rotate(activeRows[0].id, newAccessToken, newRefreshToken || refreshToken);
+              } else {
+                await ctx.service.session.register(
+                  newAccessToken,
+                  ctx.get('user-agent') || '',
+                  ctx.ip,
+                  newRefreshToken || refreshToken
+                );
+              }
+            }
+          }
+        } catch (error: any) {
+          console.log(error, '=> refresh session rotate/register error');
+        }
       } else {
         ctx.status = remoteResponse.status;
         const remoteData = remoteResponse.data;

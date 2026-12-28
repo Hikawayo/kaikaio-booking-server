@@ -767,6 +767,162 @@ describe('test/app/controller/user.test.ts', () => {
         assert(res.body.msg === '无法连接到远程用户服务');
         assert(res.body.data === null);
       });
+
+      it('should return 400 when refreshToken is missing without calling upstream', async () => {
+        let remoteCalled = false;
+        mock(app, 'curl', async () => {
+          remoteCalled = true;
+          return { status: 200, data: { code: 0 } };
+        });
+
+        const res = await app.httpRequest()
+          .post('/api/user/refresh')
+          .send({});
+
+        assert.strictEqual(res.status, 400);
+        assert.strictEqual(res.body.code, 400);
+        assert.strictEqual(res.body.msg, '缺少 refreshToken，无法完成刷新');
+        assert.strictEqual(res.body.data, null);
+        assert.strictEqual(remoteCalled, false);
+      });
+
+      it('should return 401 when bound session is revoked without calling upstream', async () => {
+        let remoteCalled = false;
+        mock(app, 'curl', async () => {
+          remoteCalled = true;
+          return { status: 200, data: {} };
+        });
+        mock(app, 'mysql', {
+          query: async (sql: string) => {
+            if (sql.includes('WHERE refresh_hash = ?')) {
+              return [{ id: 3, user_id: 'u-1', revoked: 1 }];
+            }
+            return [];
+          },
+        });
+
+        const res = await app.httpRequest()
+          .post('/api/user/refresh')
+          .send({ refreshToken: 'bound-revoked-refresh' });
+
+        assert.strictEqual(res.status, 401);
+        assert.strictEqual(res.body.code, 401);
+        assert.strictEqual(res.body.msg, '登录已失效，请重新登录');
+        assert.strictEqual(res.body.data, null);
+        assert.strictEqual(remoteCalled, false);
+      });
+
+      it('should rotate session binding after upstream refresh succeeds for bound session', async () => {
+        const newAccess = app.jwt.sign(
+          { userid: 'u-1', type: 'access' },
+          app.config.jwt.secret,
+          { expiresIn: '1h' }
+        );
+        const newRefresh = app.jwt.sign(
+          { userid: 'u-1', type: 'refresh' },
+          app.config.jwt.secret,
+          { expiresIn: '7d' }
+        );
+        let updateSql = '';
+        let updateParams: any[] = [];
+        let insertSql = '';
+        let insertParams: any[] = [];
+
+        mock(app, 'curl', async () => ({
+          status: 200,
+          data: { code: 0, accessToken: newAccess, refreshToken: newRefresh },
+        }));
+        mock(app, 'mysql', {
+          query: async (sql: string, params: any[]) => {
+            if (sql.includes('WHERE refresh_hash = ?')) {
+              return [{ id: 3, user_id: 'u-1', revoked: 0 }];
+            }
+            if (sql.includes('UPDATE user_session SET refresh_hash = COALESCE(?, refresh_hash), expires_at = ?')) {
+              updateSql = sql;
+              updateParams = params;
+              return { affectedRows: 1 };
+            }
+            if (sql.includes('INSERT IGNORE INTO user_session_token')) {
+              insertSql = sql;
+              insertParams = params;
+              return { affectedRows: 1 };
+            }
+            return [];
+          },
+        });
+
+        const res = await app.httpRequest()
+          .post('/api/user/refresh')
+          .send({ refreshToken: 'bound-active-refresh' });
+
+        assert.strictEqual(res.status, 200);
+        assert.strictEqual(res.body.code, 0);
+        assert.strictEqual(res.body.accessToken, newAccess);
+        assert.strictEqual(res.body.refreshToken, newRefresh);
+        assert(updateSql.includes('revoked = 0'));
+        assert(updateSql.includes('COALESCE(?, refresh_hash)'));
+        assert.strictEqual(updateParams[0], createHash('sha256').update(newRefresh).digest('hex'));
+        assert.strictEqual(updateParams[2], 3);
+        assert(insertSql.includes('INSERT IGNORE INTO user_session_token'));
+        assert.deepStrictEqual(insertParams, [ 3, createHash('sha256').update(newAccess).digest('hex') ]);
+      });
+
+      it('should return 401 when unbound refresh token belongs to user with all sessions revoked', async () => {
+        const refreshToken = app.jwt.sign(
+          { userid: 'u-1', type: 'refresh' },
+          app.config.jwt.secret,
+          { expiresIn: '7d' }
+        );
+        let remoteCalled = false;
+        mock(app, 'curl', async () => {
+          remoteCalled = true;
+          return { status: 200, data: { code: 0 } };
+        });
+        mock(app, 'mysql', {
+          query: async (sql: string) => {
+            if (sql.includes('WHERE refresh_hash = ?')) return [];
+            if (sql.includes('COUNT(*) AS total')) return [{ total: 2, active: 0 }];
+            return [];
+          },
+        });
+
+        const res = await app.httpRequest()
+          .post('/api/user/refresh')
+          .send({ refreshToken });
+
+        assert.strictEqual(res.status, 401);
+        assert.strictEqual(res.body.code, 401);
+        assert.strictEqual(res.body.msg, '登录已失效，请重新登录');
+        assert.strictEqual(remoteCalled, false);
+      });
+
+      it('should forward upstream when unbound refresh token belongs to user with no session rows', async () => {
+        const refreshToken = app.jwt.sign(
+          { userid: 'u-1', type: 'refresh' },
+          app.config.jwt.secret,
+          { expiresIn: '7d' }
+        );
+        let remoteCalled = false;
+        mock(app, 'curl', async () => {
+          remoteCalled = true;
+          return { status: 200, data: { code: 0, msg: 'ok', data: null } };
+        });
+        mock(app, 'mysql', {
+          query: async (sql: string) => {
+            if (sql.includes('WHERE refresh_hash = ?')) return [];
+            if (sql.includes('COUNT(*) AS total')) return [{ total: 0, active: 0 }];
+            return [];
+          },
+        });
+
+        const res = await app.httpRequest()
+          .post('/api/user/refresh')
+          .send({ refreshToken });
+
+        assert.strictEqual(res.status, 200);
+        assert.strictEqual(res.body.code, 0);
+        assert.strictEqual(remoteCalled, true);
+      });
     });
   });
 });

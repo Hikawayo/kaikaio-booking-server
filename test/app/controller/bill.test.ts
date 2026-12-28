@@ -631,6 +631,8 @@ describe('test/app/controller/bill.test.ts', () => {
         let listParams: any[] = [];
         mock(app, 'mysql', {
           query: async (sql: string, params: any[]) => {
+            // jwtErr 的会话校验查询（user_session / user_session_token）不参与账单统计
+            if (sql.includes('FROM user_session')) return [];
             if (sql.includes('DELETE FROM bill')) return { affectedRows: 0 };
             if (sql.includes('COUNT(*)')) return [{ total: 21 }];
             if (sql.includes('ORDER BY')) {
