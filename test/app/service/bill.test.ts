@@ -1,6 +1,6 @@
 import { app, mock, assert } from 'egg-mock/bootstrap';
 import dayjs from 'dayjs';
-import { normalizePayType, normalizeAmount, TRASH_RETENTION_DAYS } from '../../../src/service/bill';
+import { normalizePayType, normalizeAmount, TRASH_RETENTION_DAYS, PURGE_EXPIRED_BATCH_SIZE } from '../../../src/service/bill';
 
 // Mock data type convention (after #37 migration: bill.pay_type TINYINT, bill.amount DECIMAL(14,2)):
 // - pay_type (TINYINT): mysql2 returns number in real DB; mocks keep string '1'/'2' to exercise defensive normalizePayType
@@ -1474,6 +1474,46 @@ describe('test/app/service/bill.test.ts', () => {
           },
         });
         assert.strictEqual(await ctx.service.bill.purgeExpired(9), 0);
+      });
+
+      it('purgeExpiredAll() 分批清理所有用户过期墓碑并累计清理数', async () => {
+        const calls: { sql: string; params: any[] }[] = [];
+        const affected = [ PURGE_EXPIRED_BATCH_SIZE, 3 ];
+        mock(app, 'mysql', {
+          query: async (sql: string, params: any[]) => {
+            calls.push({ sql, params });
+            return { affectedRows: affected[calls.length - 1] };
+          },
+        });
+
+        const cleared = await ctx.service.bill.purgeExpiredAll();
+        assert.strictEqual(cleared, PURGE_EXPIRED_BATCH_SIZE + 3);
+        assert.strictEqual(calls.length, 2);
+
+        const cutoff = dayjs().subtract(TRASH_RETENTION_DAYS, 'day').format('YYYY-MM-DD HH:mm:ss');
+        assert(calls[0].sql.startsWith('DELETE FROM bill WHERE deleted_at IS NOT NULL AND deleted_at < ?'));
+        assert(calls[0].sql.includes(`LIMIT ${PURGE_EXPIRED_BATCH_SIZE}`));
+        assert.deepStrictEqual(calls[0].params, [ cutoff ]);
+        assert.deepStrictEqual(calls[1].params, [ cutoff ]);
+      });
+
+      it('purgeExpiredAll() 单批不足批大小时停止，异常时返回已清理数', async () => {
+        let calls = 0;
+        mock(app, 'mysql', {
+          query: async () => {
+            calls++;
+            return { affectedRows: 2 };
+          },
+        });
+        assert.strictEqual(await ctx.service.bill.purgeExpiredAll(), 2);
+        assert.strictEqual(calls, 1);
+
+        mock(app, 'mysql', {
+          query: async () => {
+            throw new Error('db error');
+          },
+        });
+        assert.strictEqual(await ctx.service.bill.purgeExpiredAll(), 0);
       });
 
       it('purge() should only delete bills in trash', async () => {

@@ -3,8 +3,12 @@ import dayjs from 'dayjs';
 import { Bill, MysqlResult } from '../types';
 import { formatBillDateTime } from '../utils/billDate';
 
-// 回收站保留天数：超过该天数的墓碑由 trashList/delete 惰性清除（purgeExpired）
+// 回收站保留天数：超过该天数的墓碑由每日定时任务清理（purgeExpiredAll），trashList/delete 惰性清理（purgeExpired）兜底
 export const TRASH_RETENTION_DAYS = 30;
+// 全局清理单批删除行数，避免单条 DELETE 长时间锁表
+export const PURGE_EXPIRED_BATCH_SIZE = 500;
+// 单次全局清理最大批次数，防止异常情况下无限循环
+const PURGE_EXPIRED_MAX_BATCHES = 200;
 
 interface ListParams {
   id: number;
@@ -763,21 +767,51 @@ export default class BillService extends Service {
     }
   }
 
+  // 删除超过保留期的墓碑：指定 user_id 只清该用户，不指定则清所有用户；limit 存在时单批删除
+  private async deleteExpiredTombstones(options: { user_id?: number; limit?: number } = {}): Promise<number> {
+    const { app } = this;
+    const cutoff = dayjs().subtract(TRASH_RETENTION_DAYS, 'day').format('YYYY-MM-DD HH:mm:ss');
+    const hasUser = options.user_id !== undefined && options.user_id !== null;
+    const where = hasUser
+      ? 'user_id = ? AND deleted_at IS NOT NULL AND deleted_at < ?'
+      : 'deleted_at IS NOT NULL AND deleted_at < ?';
+    const params: any[] = hasUser ? [ options.user_id, cutoff ] : [ cutoff ];
+    let sql = `DELETE FROM bill WHERE ${where}`;
+    if (options.limit) {
+      // 常量来自代码内校验后的批大小（非用户入参），保持 SQL 参数仅绑定值
+      sql += ` LIMIT ${Math.max(1, Math.floor(options.limit))}`;
+    }
+    const result: any = await app.mysql.query(sql, params);
+    return result ? Number(result.affectedRows) || 0 : 0;
+  }
+
   // 惰性清除超过保留期的墓碑；失败内部记日志并返回 0，不阻断主流程
   async purgeExpired(user_id: number): Promise<number> {
     if (!this.checkDatabase()) return 0;
-    const { app } = this;
     try {
-      const cutoff = dayjs().subtract(TRASH_RETENTION_DAYS, 'day').format('YYYY-MM-DD HH:mm:ss');
-      const result: any = await app.mysql.query(
-        'DELETE FROM bill WHERE user_id = ? AND deleted_at IS NOT NULL AND deleted_at < ?',
-        [ user_id, cutoff ]
-      );
-      return result ? Number(result.affectedRows) || 0 : 0;
+      return await this.deleteExpiredTombstones({ user_id });
     } catch (error: any) {
       this.logger.error('Service - Bill - purgeExpired - Error:', error.message);
       return 0;
     }
+  }
+
+  // 批量清除所有用户的过期墓碑（供每日定时任务调用）；分批删除、可重入，返回本次清除行数
+  async purgeExpiredAll(batchSize: number = PURGE_EXPIRED_BATCH_SIZE): Promise<number> {
+    if (!this.checkDatabase()) return 0;
+    const size = Math.max(1, Math.floor(Number(batchSize) || PURGE_EXPIRED_BATCH_SIZE));
+    let cleared = 0;
+    try {
+      for (let batch = 0; batch < PURGE_EXPIRED_MAX_BATCHES; batch++) {
+        const deleted = await this.deleteExpiredTombstones({ limit: size });
+        cleared += deleted;
+        if (deleted < size) break;
+      }
+    } catch (error: any) {
+      this.logger.error('Service - Bill - purgeExpiredAll - Error:', error.message);
+    }
+    this.logger.info('Service - Bill - purgeExpiredAll - cleared %d expired tombstones', cleared);
+    return cleared;
   }
 
   // 回收站分页列表（仅本用户、指定账本、30 天保留窗口内墓碑）
