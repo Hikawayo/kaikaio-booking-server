@@ -100,10 +100,23 @@ export interface TombstoneResult {
   alreadyDeleted?: boolean;
 }
 
+export interface DeleteConflictResult {
+  status: 'conflict';
+  current: TombstoneResult | null;
+}
+
+export type DeleteResult = TombstoneResult | DeleteConflictResult | null;
+
+export type UpdateResult =
+  | { status: 'ok'; bill: Bill }
+  | { status: 'conflict'; current: Bill | null }
+  | { status: 'not_found' };
+
 export type RestoreResult =
   | { status: 'restored' | 'already_active'; bill: Bill }
   | { status: 'not_found' }
-  | { status: 'expired' };
+  | { status: 'expired' }
+  | { status: 'conflict'; current: Bill | null };
 
 export type PurgeResult =
   | { status: 'purged' }
@@ -609,7 +622,7 @@ export default class BillService extends Service {
     }
   }
 
-  async update(params: Bill): Promise<Bill | null> {
+  async update(params: Bill): Promise<Bill | null | UpdateResult> {
     if (!this.checkDatabase()) return null;
     const { app } = this;
     // 字段白名单硬编码列名（绝不包含 id/user_id/book_id/deleted_at/version），值全部走占位符
@@ -624,6 +637,7 @@ export default class BillService extends Service {
       'recurring_cfg_id',
       'recurring_due_date',
     ] as const;
+    const hasBaseVersion = params.version !== undefined && params.version !== null;
     try {
       const setClauses: string[] = [];
       const values: any[] = [];
@@ -639,36 +653,65 @@ export default class BillService extends Service {
 
       // 白名单字段全空时不做无意义 UPDATE/version 递增，直接返回当前活跃行
       if (setClauses.length > 0) {
-        const updateSql = `
+        const updateSql = hasBaseVersion
+          ? `
+          UPDATE bill SET ${setClauses.join(', ')}, version = version + 1
+          WHERE id = ? AND user_id = ? AND deleted_at IS NULL AND version = ?
+        `
+          : `
           UPDATE bill SET ${setClauses.join(', ')}, version = version + 1
           WHERE id = ? AND user_id = ? AND deleted_at IS NULL
         `;
-        const result: any = await app.mysql.query(updateSql, [ ...values, ...selectParams ]);
-        if (!result || result.affectedRows === 0) return null;
+        const updateParams = hasBaseVersion
+          ? [ ...values, ...selectParams, params.version ]
+          : [ ...values, ...selectParams ];
+        const result: any = await app.mysql.query(updateSql, updateParams);
+        if (!result || result.affectedRows === 0) {
+          if (hasBaseVersion) {
+            const currentRows: any[] = await app.mysql.query(selectActiveSql, selectParams);
+            const current = currentRows && currentRows.length > 0 ? normalizeBillRow(currentRows[0] as Bill) : null;
+            return { status: 'conflict', current };
+          }
+          return null;
+        }
       }
 
       const rows: any[] = await app.mysql.query(selectActiveSql, selectParams);
-      return rows && rows.length > 0 ? normalizeBillRow(rows[0] as Bill) : null;
+      const bill = rows && rows.length > 0 ? normalizeBillRow(rows[0] as Bill) : null;
+      if (!hasBaseVersion) return bill;
+      if (!bill) return { status: 'not_found' };
+      // 未产生 UPDATE 时（白名单字段全空）仍需比较版本，避免带 base_version 时静默跳过冲突检测
+      if (setClauses.length === 0 && Number(bill.version) !== Number(params.version)) {
+        return { status: 'conflict', current: bill };
+      }
+      return { status: 'ok', bill };
     } catch (error: any) {
       this.logger.error('Service - Bill - update - Error:', error.message);
-      // 数据库异常向上抛，由 controller 统一回 500；仅 affectedRows === 0 才返回 null（404）
+      // 数据库异常向上抛，由 controller 统一回 500；仅 affectedRows === 0 才返回 null（404）或冲突态
       throw error;
     }
   }
 
   // 软删除到回收站；已在本用户回收站中的账单重复删除幂等返回墓碑（alreadyDeleted=true），不存在返回 null
-  async delete(id: number, user_id: number): Promise<TombstoneResult | null> {
+  async delete(id: number, user_id: number, base_version?: number): Promise<DeleteResult> {
     if (!this.checkDatabase()) return null;
     const { app } = this;
+    const hasBaseVersion = base_version !== undefined && base_version !== null;
     const tombstoneSelectSql = 'SELECT id, book_id, deleted_at, version, client_local_id FROM bill WHERE id = ? AND user_id = ? LIMIT 1';
-    const softDeleteSql = `
+    const softDeleteSql = hasBaseVersion
+      ? `
+      UPDATE bill SET deleted_at = ?, version = version + 1
+      WHERE id = ? AND user_id = ? AND deleted_at IS NULL AND version = ?
+    `
+      : `
       UPDATE bill SET deleted_at = ?, version = version + 1
       WHERE id = ? AND user_id = ? AND deleted_at IS NULL
     `;
 
     const runSoftDelete = async (): Promise<number> => {
       const now = dayjs().format('YYYY-MM-DD HH:mm:ss');
-      const result: any = await app.mysql.query(softDeleteSql, [ now, id, user_id ]);
+      const params = hasBaseVersion ? [ now, id, user_id, base_version ] : [ now, id, user_id ];
+      const result: any = await app.mysql.query(softDeleteSql, params);
       return result ? Number(result.affectedRows) || 0 : 0;
     };
 
@@ -686,6 +729,9 @@ export default class BillService extends Service {
 
       const rows: any[] = await app.mysql.query(tombstoneSelectSql, [ id, user_id ]);
       if (!rows || rows.length === 0) return null;
+      if (hasBaseVersion && (Number(rows[0].version) || 0) !== base_version) {
+        return { status: 'conflict', current: toTombstoneResult(rows[0]) };
+      }
       if (rows[0].deleted_at != null) {
         return toTombstoneResult(rows[0], true);
       }
@@ -710,18 +756,23 @@ export default class BillService extends Service {
   }
 
   // 恢复回收站账单：未过期墓碑 UPDATE 恢复；已活跃幂等返回不重复加版本；过期返回 expired（不物理删）
-  async restore(id: number, user_id: number): Promise<RestoreResult | null> {
+  async restore(id: number, user_id: number, base_version?: number): Promise<RestoreResult | null> {
     if (!this.checkDatabase()) return null;
     const { app } = this;
+    const hasBaseVersion = base_version !== undefined && base_version !== null;
     try {
       const cutoff = dayjs().subtract(TRASH_RETENTION_DAYS, 'day').format('YYYY-MM-DD HH:mm:ss');
-      const updateResult: any = await app.mysql.query(
+      const updateSql = hasBaseVersion
+        ? `
+          UPDATE bill SET deleted_at = NULL, version = version + 1
+          WHERE id = ? AND user_id = ? AND deleted_at IS NOT NULL AND deleted_at >= ? AND version = ?
         `
+        : `
           UPDATE bill SET deleted_at = NULL, version = version + 1
           WHERE id = ? AND user_id = ? AND deleted_at IS NOT NULL AND deleted_at >= ?
-        `,
-        [ id, user_id, cutoff ]
-      );
+        `;
+      const updateParams = hasBaseVersion ? [ id, user_id, cutoff, base_version ] : [ id, user_id, cutoff ];
+      const updateResult: any = await app.mysql.query(updateSql, updateParams);
 
       if (updateResult && updateResult.affectedRows === 1) {
         const rows: any[] = await app.mysql.query(
@@ -738,11 +789,28 @@ export default class BillService extends Service {
       );
       if (!rows || rows.length === 0) return { status: 'not_found' };
       const row = rows[0];
-      if (row.deleted_at == null) {
-        return { status: 'already_active', bill: normalizeBillRow(row as Bill) as Bill };
+      if (!hasBaseVersion) {
+        if (row.deleted_at == null) {
+          return { status: 'already_active', bill: normalizeBillRow(row as Bill) as Bill };
+        }
+        // 非空 deleted_at 且未命中 deleted_at >= cutoff，即已过期（不立即物理删，保持 410 语义稳定）
+        return { status: 'expired' };
       }
-      // 非空 deleted_at 且未命中 deleted_at >= cutoff，即已过期（不立即物理删，保持 410 语义稳定）
-      return { status: 'expired' };
+      const current = normalizeBillRow(row as Bill) as Bill;
+      if (row.deleted_at != null) {
+        // 过期判断优先于版本冲突判断，保持 410 语义
+        if (dayjs(row.deleted_at).isBefore(dayjs(cutoff))) {
+          return { status: 'expired' };
+        }
+        if ((Number(row.version) || 0) !== base_version) {
+          return { status: 'conflict', current };
+        }
+        return { status: 'expired' };
+      }
+      if ((Number(row.version) || 0) !== base_version) {
+        return { status: 'conflict', current };
+      }
+      return { status: 'already_active', bill: current };
     } catch (error: any) {
       this.logger.error('Service - Bill - restore - Error:', error.message);
       throw error;
@@ -912,24 +980,41 @@ export default class BillService extends Service {
   }
 
   // 账单移动账本（不支持修改 user_id/id；已删账单不可移动）
-  async moveBook(id: number, user_id: number, book_id: number): Promise<Bill | null> {
+  async moveBook(id: number, user_id: number, book_id: number, base_version?: number): Promise<Bill | null | UpdateResult> {
     if (!this.checkDatabase()) return null;
     const { app } = this;
     const safeBookId = Number(book_id) || 0;
+    const hasBaseVersion = base_version !== undefined && base_version !== null;
     try {
-      const result: any = await app.mysql.query(
+      const updateSql = hasBaseVersion
+        ? `
+          UPDATE bill SET book_id = ?, version = version + 1
+          WHERE id = ? AND user_id = ? AND deleted_at IS NULL AND version = ?
         `
+        : `
           UPDATE bill SET book_id = ?, version = version + 1
           WHERE id = ? AND user_id = ? AND deleted_at IS NULL
-        `,
-        [ safeBookId, id, user_id ]
-      );
-      if (!result || result.affectedRows === 0) return null;
+        `;
+      const updateParams = hasBaseVersion ? [ safeBookId, id, user_id, base_version ] : [ safeBookId, id, user_id ];
+      const result: any = await app.mysql.query(updateSql, updateParams);
+      if (!result || result.affectedRows === 0) {
+        if (hasBaseVersion) {
+          const rows: any[] = await app.mysql.query(
+            'SELECT * FROM bill WHERE id = ? AND user_id = ? AND deleted_at IS NULL LIMIT 1',
+            [ id, user_id ]
+          );
+          const current = rows && rows.length > 0 ? normalizeBillRow(rows[0] as Bill) : null;
+          return { status: 'conflict', current };
+        }
+        return null;
+      }
       const rows: any[] = await app.mysql.query(
         'SELECT * FROM bill WHERE id = ? AND user_id = ? AND deleted_at IS NULL LIMIT 1',
         [ id, user_id ]
       );
-      return rows && rows.length > 0 ? normalizeBillRow(rows[0] as Bill) : null;
+      const bill = rows && rows.length > 0 ? normalizeBillRow(rows[0] as Bill) : null;
+      if (!hasBaseVersion) return bill;
+      return bill ? { status: 'ok', bill } : { status: 'not_found' };
     } catch (error: any) {
       this.logger.error('Service - Bill - moveBook - Error:', error.message);
       throw error;

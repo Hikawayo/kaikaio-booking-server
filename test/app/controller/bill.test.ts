@@ -2277,5 +2277,250 @@ describe('test/app/controller/bill.test.ts', () => {
         });
       });
     });
+
+    describe('issue #45 基于 version 的编辑冲突检测', () => {
+      const conflictMsg = '账单已被其他设备修改，请刷新后重试';
+      const updateBody = {
+        id: 1,
+        amount: 200,
+        type_id: 1,
+        type_name: '餐饮',
+        pay_type: 1,
+        date: '2026-03-18',
+      };
+
+      it('update 带非法 base_version（-1、abc）返回 400', async () => {
+        const token = createToken(1);
+        const billQueries: { sql: string; params: any[] }[] = [];
+        mock(app, 'mysql', {
+          query: async (sql: string, params: any[]) => {
+            if (sql.includes('FROM bill')) billQueries.push({ sql, params });
+            return [];
+          },
+        });
+        for (const bad of [ -1, 'abc' ]) {
+          const res = await app.httpRequest()
+            .post('/api/bill/update')
+            .set('Authorization', token)
+            .send({ ...updateBody, base_version: bad });
+          assert.strictEqual(res.status, 200);
+          assert.strictEqual(res.body.code, 400);
+          assert.strictEqual(res.body.msg, '参数错误');
+          assert.strictEqual(res.body.data, null);
+        }
+        assert.strictEqual(billQueries.length, 0);
+      });
+
+      it('update 带 base_version 冲突 → 409 + data.current', async () => {
+        const token = createToken(1);
+        const updateCalls: { sql: string; params: any[] }[] = [];
+        mock(app, 'mysql', {
+          query: async (sql: string, params: any[]) => {
+            if (sql.includes('UPDATE bill')) {
+              updateCalls.push({ sql, params });
+              return { affectedRows: 0 };
+            }
+            if (sql.includes('FROM bill')) {
+              return [{
+                id: 1,
+                user_id: 1,
+                amount: '88.00',
+                type_id: 1,
+                type_name: '餐饮',
+                pay_type: '1',
+                date: '2026-03-18 00:00:00',
+                deleted_at: null,
+                version: 5,
+              }];
+            }
+            return [];
+          },
+        });
+        const res = await app.httpRequest()
+          .post('/api/bill/update')
+          .set('Authorization', token)
+          .send({ ...updateBody, base_version: 3 });
+        assert.strictEqual(res.status, 200);
+        assert.strictEqual(res.body.code, 409);
+        assert.strictEqual(res.body.msg, conflictMsg);
+        assert.strictEqual(res.body.data.current.id, 1);
+        assert.strictEqual(res.body.data.current.version, 5);
+        assert.strictEqual(res.body.data.current.amount, 88);
+        const billUpdate = updateCalls.find(q => q.sql.includes('UPDATE bill'));
+        assert(billUpdate);
+        assert(billUpdate.sql.includes('AND version = ?'));
+        assert.strictEqual(billUpdate.params[billUpdate.params.length - 1], 3);
+      });
+
+      it('update 带 base_version 且匹配 → 200', async () => {
+        const token = createToken(1);
+        const updateCalls: { sql: string; params: any[] }[] = [];
+        mock(app, 'mysql', {
+          query: async (sql: string, params: any[]) => {
+            if (sql.includes('UPDATE bill')) {
+              updateCalls.push({ sql, params });
+              return { affectedRows: 1 };
+            }
+            if (sql.includes('FROM bill')) {
+              return [{
+                id: 1,
+                user_id: 1,
+                amount: '200.00',
+                type_id: 1,
+                type_name: '餐饮',
+                pay_type: '1',
+                date: '2026-03-18 00:00:00',
+                deleted_at: null,
+                version: 4,
+              }];
+            }
+            return [];
+          },
+        });
+        const res = await app.httpRequest()
+          .post('/api/bill/update')
+          .set('Authorization', token)
+          .send({ ...updateBody, base_version: 3 });
+        assert.strictEqual(res.status, 200);
+        assert.strictEqual(res.body.code, 200);
+        assert.strictEqual(res.body.msg, '请求成功');
+        assert.strictEqual(res.body.data.version, 4);
+        assert.strictEqual(res.body.data.client_local_id, '');
+        const billUpdate = updateCalls.find(q => q.sql.includes('UPDATE bill'));
+        assert(billUpdate);
+        assert.strictEqual(billUpdate.params[billUpdate.params.length - 1], 3);
+      });
+
+      it('delete 带 base_version 冲突 → 409 + 最新墓碑摘要', async () => {
+        const token = createToken(1);
+        const updateCalls: { sql: string; params: any[] }[] = [];
+        mock(app, 'mysql', {
+          query: async (sql: string, params: any[]) => {
+            if (sql.includes('DELETE FROM bill')) return { affectedRows: 0 };
+            if (sql.includes('UPDATE bill')) {
+              updateCalls.push({ sql, params });
+              return { affectedRows: 0 };
+            }
+            if (sql.includes('SELECT id, book_id, deleted_at')) {
+              return [{ id: 1, book_id: 0, deleted_at: '2026-12-20 09:30:00', version: '4', client_local_id: 'loc-1' }];
+            }
+            return [];
+          },
+        });
+        const res = await app.httpRequest()
+          .post('/api/bill/delete')
+          .set('Authorization', token)
+          .send({ id: 1, base_version: 1 });
+        assert.strictEqual(res.status, 200);
+        assert.strictEqual(res.body.code, 409);
+        assert.strictEqual(res.body.msg, conflictMsg);
+        assert.strictEqual(res.body.data.id, 1);
+        assert.strictEqual(res.body.data.book_id, 0);
+        assert.strictEqual(res.body.data.deleted_at, '2026-12-20 09:30:00');
+        assert.strictEqual(res.body.data.version, 4);
+        assert.strictEqual(res.body.data.client_local_id, 'loc-1');
+        assert(!('alreadyDeleted' in res.body.data));
+        const billUpdate = updateCalls.find(q => q.sql.includes('UPDATE bill'));
+        assert(billUpdate);
+        assert(billUpdate.sql.includes('AND version = ?'));
+        assert.strictEqual(billUpdate.params[billUpdate.params.length - 1], 1);
+      });
+
+      it('restore 带 base_version 冲突 → 409 + data.current', async () => {
+        const token = createToken(1);
+        const deletedAt = new Date(Date.now() - 24 * 60 * 60 * 1000);
+        mock(app, 'mysql', {
+          query: async (sql: string) => {
+            if (sql.includes('UPDATE bill')) return { affectedRows: 0 };
+            if (sql.includes('SELECT * FROM bill')) {
+              return [{
+                id: 12,
+                user_id: 1,
+                book_id: 0,
+                amount: '30.00',
+                pay_type: '1',
+                type_id: 1,
+                type_name: '餐饮',
+                date: '2026-12-01 12:00:00',
+                deleted_at: deletedAt,
+                version: '9',
+              }];
+            }
+            return [];
+          },
+        });
+        const res = await app.httpRequest()
+          .post('/api/bill/restore')
+          .set('Authorization', token)
+          .send({ id: 12, base_version: 5 });
+        assert.strictEqual(res.status, 200);
+        assert.strictEqual(res.body.code, 409);
+        assert.strictEqual(res.body.msg, conflictMsg);
+        assert.strictEqual(res.body.data.current.id, 12);
+        assert.strictEqual(res.body.data.current.version, 9);
+        assert(res.body.data.current.deleted_at);
+      });
+
+      it('moveBook 带 base_version 冲突 → 409 + data.current', async () => {
+        const token = createToken(1);
+        const updateCalls: { sql: string; params: any[] }[] = [];
+        mock(app, 'mysql', {
+          query: async (sql: string, params: any[]) => {
+            if (sql.includes('UPDATE bill')) {
+              updateCalls.push({ sql, params });
+              return { affectedRows: 0 };
+            }
+            if (sql.includes('SELECT * FROM bill')) {
+              return [{
+                id: 2,
+                user_id: 1,
+                book_id: 0,
+                amount: '10.00',
+                pay_type: '1',
+                type_id: 1,
+                type_name: '餐饮',
+                date: '2026-01-02 00:00:00',
+                deleted_at: null,
+                version: 7,
+              }];
+            }
+            return [];
+          },
+        });
+        const res = await app.httpRequest()
+          .post('/api/bill/moveBook')
+          .set('Authorization', token)
+          .send({ id: 2, book_id: 0, base_version: 3 });
+        assert.strictEqual(res.status, 200);
+        assert.strictEqual(res.body.code, 409);
+        assert.strictEqual(res.body.msg, conflictMsg);
+        assert.strictEqual(res.body.data.current.id, 2);
+        assert.strictEqual(res.body.data.current.version, 7);
+        assert.strictEqual(res.body.data.current.book_id, 0);
+        const billUpdate = updateCalls.find(q => q.sql.includes('UPDATE bill'));
+        assert(billUpdate);
+        assert(billUpdate.sql.includes('AND version = ?'));
+        assert.deepStrictEqual(billUpdate.params, [ 0, 2, 1, 3 ]);
+      });
+
+      it('delete/restore/moveBook 带非法 base_version 返回 400', async () => {
+        const token = createToken(1);
+        const requests = [
+          { path: '/api/bill/delete', body: { id: 1, base_version: 'abc' } },
+          { path: '/api/bill/restore', body: { id: 1, base_version: -1 } },
+          { path: '/api/bill/moveBook', body: { id: 1, book_id: 0, base_version: 'abc' } },
+        ];
+        for (const item of requests) {
+          const res = await app.httpRequest()
+            .post(item.path)
+            .set('Authorization', token)
+            .send(item.body);
+          assert.strictEqual(res.status, 200);
+          assert.strictEqual(res.body.code, 400);
+          assert.strictEqual(res.body.msg, '参数错误');
+          assert.strictEqual(res.body.data, null);
+        }
+      });
+    });
   });
 });

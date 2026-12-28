@@ -54,6 +54,34 @@ const parseBookId = (v: unknown): number => {
   return Number.isInteger(n) && n >= 0 ? n : 0;
 };
 
+const BILL_CONFLICT_MSG = '账单已被其他设备修改，请刷新后重试';
+
+interface BaseVersionParseResult {
+  provided: boolean;
+  invalid: boolean;
+  value?: number;
+}
+
+// base_version 解析：未提供/null/undefined 不校验；非整数或负数视为非法参数
+const parseBaseVersion = (raw: unknown): BaseVersionParseResult => {
+  if (raw === undefined || raw === null) {
+    return { provided: false, invalid: false };
+  }
+  if (typeof raw === 'number') {
+    if (Number.isSafeInteger(raw) && raw >= 0) {
+      return { provided: true, invalid: false, value: raw };
+    }
+    return { provided: true, invalid: true };
+  }
+  if (typeof raw === 'string' && /^\d+$/.test(raw)) {
+    const n = Number(raw);
+    if (Number.isSafeInteger(n)) {
+      return { provided: true, invalid: false, value: n };
+    }
+  }
+  return { provided: true, invalid: true };
+};
+
 interface PreparedImport {
   headers: string[];
   mapping: Partial<Record<TransferField, string>>;
@@ -790,6 +818,10 @@ export default class BillController extends Controller {
    *                 type: string
    *               remark:
    *                 type: string
+   *               base_version:
+   *                 type: integer
+   *                 minimum: 0
+   *                 description: 可选，客户端持有的行版本号；提供后进行乐观锁冲突检测，不匹配返回业务码 409
    *     responses:
    *       200:
    *         description: 更新成功
@@ -797,6 +829,14 @@ export default class BillController extends Controller {
    *           application/json:
    *             schema:
    *               $ref: '#/components/schemas/ApiResponse'
+   *       400:
+   *         description: 参数错误（业务码 400）
+   *       404:
+   *         description: 记录不存在或无权修改（业务码 404）
+   *       409:
+   *         description: 账单版本冲突，已被其他设备修改（业务码 409），data 为 { current } 或 null
+   *       500:
+   *         description: 系统错误（业务码 500）
    */
   async update(): Promise<void> {
     const { ctx } = this;
@@ -811,9 +851,10 @@ export default class BillController extends Controller {
 			client_local_id?: string;
 			timezone?: string;
 		};
+    const baseVersionResult = parseBaseVersion((ctx.request.body as any).base_version);
     const timezoneStr = String(bodyTimezone || ctx.query.timezone || '');
 
-    if (!amount || !type_id || !type_name || !date || !pay_type || (timezoneStr && !isValidTimeZone(timezoneStr))) {
+    if (!amount || !type_id || !type_name || !date || !pay_type || baseVersionResult.invalid || (timezoneStr && !isValidTimeZone(timezoneStr))) {
       ctx.body = {
         code: 400,
         msg: '参数错误',
@@ -833,7 +874,7 @@ export default class BillController extends Controller {
         } as ApiResponse;
         return;
       }
-      const result = await ctx.service.bill.update({
+      const updateParams: Bill = {
         id,
         amount,
         type_id,
@@ -842,12 +883,43 @@ export default class BillController extends Controller {
         pay_type,
         remark,
         user_id,
-      } as Bill);
+      };
+      if (baseVersionResult.provided) {
+        updateParams.version = baseVersionResult.value;
+      }
+      const result = await ctx.service.bill.update(updateParams);
       if (!result) {
         ctx.body = {
           code: 404,
           msg: '记录不存在或无权修改',
           data: null,
+        } as ApiResponse;
+        return;
+      }
+      if ('status' in result) {
+        if (result.status === 'conflict') {
+          ctx.body = {
+            code: 409,
+            msg: BILL_CONFLICT_MSG,
+            data: result.current ? { current: formatBillOutput(result.current) } : null,
+          } as ApiResponse;
+          return;
+        }
+        if (result.status === 'not_found') {
+          ctx.body = {
+            code: 404,
+            msg: '记录不存在或无权修改',
+            data: null,
+          } as ApiResponse;
+          return;
+        }
+        ctx.body = {
+          code: 200,
+          msg: '请求成功',
+          data: {
+            ...formatBillOutput(result.bill),
+            client_local_id,
+          },
         } as ApiResponse;
         return;
       }
@@ -888,6 +960,10 @@ export default class BillController extends Controller {
    *             properties:
    *               id:
    *                 type: integer
+   *               base_version:
+   *                 type: integer
+   *                 minimum: 0
+   *                 description: 可选，客户端持有的行版本号；提供后版本不匹配返回业务码 409
    *     responses:
    *       200:
    *         description: 删除成功或幂等命中已删账单，data 为 { id, book_id, deleted_at, version }（可选带 client_local_id）
@@ -918,14 +994,17 @@ export default class BillController extends Controller {
    *         description: 参数错误（业务码 400）
    *       404:
    *         description: 记录不存在或无权删除（业务码 404）
+   *       409:
+   *         description: 账单版本冲突，已被其他设备修改（业务码 409），data 为最新墓碑摘要（id/book_id/deleted_at/version/client_local_id）
    *       500:
    *         description: 系统错误（业务码 500）
    */
   async delete(): Promise<void> {
     const { ctx } = this;
     const { id } = ctx.request.body as { id: number };
+    const baseVersionResult = parseBaseVersion((ctx.request.body as any).base_version);
 
-    if (!id) {
+    if (!id || baseVersionResult.invalid) {
       ctx.body = {
         code: 400,
         msg: '参数错误',
@@ -945,7 +1024,7 @@ export default class BillController extends Controller {
         return;
       }
 
-      const result = await ctx.service.bill.delete(Number(id), user_id);
+      const result = await ctx.service.bill.delete(Number(id), user_id, baseVersionResult.value);
       if (!result) {
         // DB 不可用为 500；数据库正常但查无此行/他人账单返回 404（前端按幂等删除处理）
         if (!ctx.app.mysql) {
@@ -960,6 +1039,14 @@ export default class BillController extends Controller {
           code: 404,
           msg: '记录不存在或无权删除',
           data: null,
+        } as ApiResponse;
+        return;
+      }
+      if ('status' in result) {
+        ctx.body = {
+          code: 409,
+          msg: BILL_CONFLICT_MSG,
+          data: result.current ? formatTombstone(result.current) : null,
         } as ApiResponse;
         return;
       }
@@ -1123,6 +1210,10 @@ export default class BillController extends Controller {
    *               id:
    *                 type: integer
    *                 description: 账单ID
+   *               base_version:
+   *                 type: integer
+   *                 minimum: 0
+   *                 description: 可选，客户端持有的行版本号；提供后版本不匹配返回业务码 409
    *     responses:
    *       200:
    *         description: 恢复成功或已恢复幂等成功，data 为恢复后的完整账单（deleted_at=null）
@@ -1134,6 +1225,8 @@ export default class BillController extends Controller {
    *         description: 参数错误（业务码 400）
    *       404:
    *         description: 记录不存在或无权恢复（业务码 404）
+   *       409:
+   *         description: 账单版本冲突，已被其他设备修改（业务码 409），data 为 { current }
    *       410:
    *         description: 账单已超过30天保留期，无法恢复（业务码 410，HTTP 仍为 200）
    *       500:
@@ -1141,9 +1234,10 @@ export default class BillController extends Controller {
    */
   async restore(): Promise<void> {
     const { ctx } = this;
-    const { id } = ctx.request.body as { id?: number | string };
+    const { id, base_version: baseVersionRaw } = ctx.request.body as { id?: number | string; base_version?: unknown };
+    const baseVersionResult = parseBaseVersion(baseVersionRaw);
 
-    if (!id || !Number.isInteger(Number(id)) || Number(id) <= 0) {
+    if (!id || !Number.isInteger(Number(id)) || Number(id) <= 0 || baseVersionResult.invalid) {
       ctx.body = {
         code: 400,
         msg: '参数错误',
@@ -1154,7 +1248,7 @@ export default class BillController extends Controller {
 
     try {
       const user_id = ctx.state.user.userid;
-      const result = await ctx.service.bill.restore(Number(id), user_id);
+      const result = await ctx.service.bill.restore(Number(id), user_id, baseVersionResult.value);
       if (!result) {
         ctx.body = {
           code: 500,
@@ -1185,6 +1279,13 @@ export default class BillController extends Controller {
             code: 410,
             msg: '账单已超过30天保留期，无法恢复',
             data: null,
+          } as ApiResponse;
+          return;
+        case 'conflict':
+          ctx.body = {
+            code: 409,
+            msg: BILL_CONFLICT_MSG,
+            data: result.current ? { current: formatBillOutput(result.current) } : null,
           } as ApiResponse;
           return;
         default:
@@ -2168,6 +2269,10 @@ export default class BillController extends Controller {
    *                 type: integer
    *                 default: 0
    *                 description: 目标账本ID，0=默认账本
+   *               base_version:
+   *                 type: integer
+   *                 minimum: 0
+   *                 description: 可选，客户端持有的行版本号；提供后版本不匹配返回业务码 409
    *     responses:
    *       200:
    *         description: 移动成功
@@ -2175,15 +2280,25 @@ export default class BillController extends Controller {
    *           application/json:
    *             schema:
    *               $ref: '#/components/schemas/ApiResponse'
+   *       400:
+   *         description: 参数错误或账本不存在（业务码 400）
+   *       404:
+   *         description: 记录不存在或无权修改（业务码 404）
+   *       409:
+   *         description: 账单版本冲突，已被其他设备修改（业务码 409），data 为 { current } 或 null
+   *       500:
+   *         description: 系统错误（业务码 500）
    */
   async moveBook(): Promise<void> {
     const { ctx } = this;
-    const { id, book_id: bookIdParam } = ctx.request.body as {
+    const { id, book_id: bookIdParam, base_version: baseVersionRaw } = ctx.request.body as {
       id?: number | string;
       book_id?: number | string;
+      base_version?: unknown;
     };
+    const baseVersionResult = parseBaseVersion(baseVersionRaw);
 
-    if (!id) {
+    if (!id || baseVersionResult.invalid) {
       ctx.body = {
         code: 400,
         msg: '参数错误',
@@ -2213,12 +2328,36 @@ export default class BillController extends Controller {
         return;
       }
 
-      const result = await ctx.service.bill.moveBook(parseInt(String(id)), user_id, bookId);
+      const result = await ctx.service.bill.moveBook(parseInt(String(id)), user_id, bookId, baseVersionResult.value);
       if (!result) {
         ctx.body = {
           code: 404,
           msg: '记录不存在或无权修改',
           data: null,
+        } as ApiResponse;
+        return;
+      }
+      if ('status' in result) {
+        if (result.status === 'conflict') {
+          ctx.body = {
+            code: 409,
+            msg: BILL_CONFLICT_MSG,
+            data: result.current ? { current: formatBillOutput(result.current) } : null,
+          } as ApiResponse;
+          return;
+        }
+        if (result.status === 'not_found') {
+          ctx.body = {
+            code: 404,
+            msg: '记录不存在或无权修改',
+            data: null,
+          } as ApiResponse;
+          return;
+        }
+        ctx.body = {
+          code: 200,
+          msg: '请求成功',
+          data: formatBillOutput(result.bill),
         } as ApiResponse;
         return;
       }

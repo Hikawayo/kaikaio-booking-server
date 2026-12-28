@@ -1901,5 +1901,316 @@ describe('test/app/service/bill.test.ts', () => {
         assert.strictEqual(failed, null);
       });
     });
+
+    describe('issue #45 基于 version 的多端编辑冲突检测', () => {
+      it('update 提供 base_version 且匹配 → ok，WHERE 含 version = ? 且 params 含 base_version', async () => {
+        let capturedSql = '';
+        let capturedParams: any[] = [];
+        mock(app, 'mysql', {
+          query: async (sql: string, params: any[]) => {
+            if (sql.includes('UPDATE bill')) {
+              capturedSql = sql;
+              capturedParams = params;
+              return { affectedRows: 1 };
+            }
+            if (sql.includes('SELECT')) {
+              return [{
+                id: 1,
+                user_id: 1,
+                pay_type: '1',
+                amount: '50.00',
+                date: '2026-01-15 00:00:00',
+                type_id: 1,
+                type_name: '餐饮',
+                remark: '午餐',
+                deleted_at: null,
+                version: 4,
+              }];
+            }
+            return [];
+          },
+        });
+
+        const result: any = await ctx.service.bill.update({
+          id: 1,
+          user_id: 1,
+          pay_type: 1,
+          amount: 50,
+          date: '2026-01-15',
+          type_id: 1,
+          type_name: '餐饮',
+          remark: '午餐',
+          version: 3,
+        } as any);
+
+        assert(result);
+        assert.strictEqual(result.status, 'ok');
+        assert.strictEqual(result.bill.id, 1);
+        assert.strictEqual(result.bill.version, 4);
+        assert(capturedSql.includes('WHERE id = ? AND user_id = ? AND deleted_at IS NULL AND version = ?'));
+        assert.deepStrictEqual(capturedParams.slice(-3), [ 1, 1, 3 ]);
+      });
+
+      it('update 提供 base_version 不匹配 → conflict + current', async () => {
+        let selectCount = 0;
+        mock(app, 'mysql', {
+          query: async (sql: string) => {
+            if (sql.includes('UPDATE bill')) return { affectedRows: 0 };
+            if (sql.includes('SELECT')) {
+              selectCount++;
+              return [{
+                id: 1,
+                user_id: 1,
+                pay_type: '1',
+                amount: '80.00',
+                date: '2026-01-15 00:00:00',
+                type_id: 1,
+                type_name: '餐饮',
+                remark: '已被其他设备修改',
+                deleted_at: null,
+                version: 5,
+              }];
+            }
+            return [];
+          },
+        });
+
+        const result: any = await ctx.service.bill.update({
+          id: 1,
+          user_id: 1,
+          amount: 50,
+          date: '2026-01-15',
+          type_id: 1,
+          type_name: '餐饮',
+          pay_type: 1,
+          version: 3,
+        } as any);
+
+        assert(result);
+        assert.strictEqual(result.status, 'conflict');
+        assert.strictEqual(selectCount, 1);
+        assert(result.current);
+        assert.strictEqual(result.current.id, 1);
+        assert.strictEqual(result.current.version, 5);
+        assert.strictEqual(result.current.amount, 80);
+      });
+
+      it('update 不提供 base_version → SQL 不含版本条件（回归）', async () => {
+        let capturedSql = '';
+        let capturedParams: any[] = [];
+        mock(app, 'mysql', {
+          query: async (sql: string, params: any[]) => {
+            if (sql.includes('UPDATE bill')) {
+              capturedSql = sql;
+              capturedParams = params;
+              return { affectedRows: 1 };
+            }
+            if (sql.includes('SELECT')) return [{ id: 1, user_id: 1, amount: 50, version: 2 }];
+            return [];
+          },
+        });
+
+        const result: any = await ctx.service.bill.update({
+          id: 1,
+          user_id: 1,
+          amount: 50,
+        } as any);
+
+        assert(result);
+        assert.strictEqual(result.version, 2);
+        assert(capturedSql.includes('WHERE id = ? AND user_id = ? AND deleted_at IS NULL'));
+        assert(!capturedSql.includes('version = ?'));
+        assert.deepStrictEqual(capturedParams.slice(-2), [ 1, 1 ]);
+      });
+
+      it('delete 提供 base_version 不匹配 → conflict 结构', async () => {
+        let capturedSql = '';
+        let capturedParams: any[] = [];
+        mock(app, 'mysql', {
+          query: async (sql: string, params: any[]) => {
+            if (sql.includes('DELETE FROM bill')) return { affectedRows: 0 };
+            if (sql.includes('UPDATE bill')) {
+              capturedSql = sql;
+              capturedParams = params;
+              return { affectedRows: 0 };
+            }
+            if (sql.includes('SELECT id, book_id, deleted_at')) {
+              return [{ id: 5, book_id: 2, deleted_at: '2026-12-20 09:30:00', version: '6', client_local_id: 'loc-5' }];
+            }
+            return [];
+          },
+        });
+
+        const result: any = await ctx.service.bill.delete(5, 1, 4);
+
+        assert(result);
+        assert.strictEqual(result.status, 'conflict');
+        assert(result.current);
+        assert.strictEqual(result.current.id, 5);
+        assert.strictEqual(result.current.book_id, 2);
+        assert.strictEqual(result.current.version, 6);
+        assert.strictEqual(result.current.deleted_at, '2026-12-20 09:30:00');
+        assert.strictEqual(result.current.client_local_id, 'loc-5');
+        assert(!result.current.alreadyDeleted);
+        assert(capturedSql.includes('WHERE id = ? AND user_id = ? AND deleted_at IS NULL AND version = ?'));
+        assert.strictEqual(capturedParams.length, 4);
+        assert.strictEqual(capturedParams[1], 5);
+        assert.strictEqual(capturedParams[2], 1);
+        assert.strictEqual(capturedParams[3], 4);
+      });
+
+      it('delete 提供 base_version 且行不存在 → null（404）', async () => {
+        let updateSql = '';
+        mock(app, 'mysql', {
+          query: async (sql: string) => {
+            if (sql.includes('DELETE FROM bill')) return { affectedRows: 0 };
+            if (sql.includes('UPDATE bill')) {
+              updateSql = sql;
+              return { affectedRows: 0 };
+            }
+            return [];
+          },
+        });
+
+        const result = await ctx.service.bill.delete(999, 1, 2);
+        assert.strictEqual(result, null);
+        assert(updateSql.includes('AND version = ?'));
+      });
+
+      it('restore 提供 base_version 不匹配 → conflict', async () => {
+        let capturedSql = '';
+        let capturedParams: any[] = [];
+        mock(app, 'mysql', {
+          query: async (sql: string, params: any[]) => {
+            if (sql.includes('UPDATE bill')) {
+              capturedSql = sql;
+              capturedParams = params;
+              return { affectedRows: 0 };
+            }
+            if (sql.includes('SELECT')) {
+              return [{
+                id: 7,
+                user_id: 1,
+                book_id: 0,
+                pay_type: '1',
+                amount: '20.00',
+                date: '2026-12-01 12:00:00',
+                type_id: 1,
+                deleted_at: dayjs().subtract(1, 'day').format('YYYY-MM-DD HH:mm:ss'),
+                version: 8,
+              }];
+            }
+            return [];
+          },
+        });
+
+        const result: any = await ctx.service.bill.restore(7, 1, 6);
+
+        assert(result);
+        assert.strictEqual(result.status, 'conflict');
+        assert(result.current);
+        assert.strictEqual(result.current.id, 7);
+        assert.strictEqual(result.current.version, 8);
+        assert(result.current.deleted_at);
+        assert(capturedSql.includes('WHERE id = ? AND user_id = ? AND deleted_at IS NOT NULL AND deleted_at >= ? AND version = ?'));
+        assert.strictEqual(capturedParams[0], 7);
+        assert.strictEqual(capturedParams[1], 1);
+        assert.strictEqual(capturedParams[capturedParams.length - 1], 6);
+      });
+
+      it('restore 已过期墓碑优先返回 expired（即使 base_version 不匹配）', async () => {
+        mock(app, 'mysql', {
+          query: async (sql: string) => {
+            if (sql.includes('UPDATE bill')) return { affectedRows: 0 };
+            if (sql.includes('SELECT')) {
+              return [{ id: 9, user_id: 1, deleted_at: new Date(Date.now() - 40 * 24 * 3600 * 1000), version: 3 }];
+            }
+            return [];
+          },
+        });
+
+        const result: any = await ctx.service.bill.restore(9, 1, 1);
+        assert(result);
+        assert.strictEqual(result.status, 'expired');
+      });
+
+      it('moveBook 提供 base_version 不匹配 → conflict', async () => {
+        let capturedSql = '';
+        let capturedParams: any[] = [];
+        mock(app, 'mysql', {
+          query: async (sql: string, params: any[]) => {
+            if (sql.includes('UPDATE bill')) {
+              capturedSql = sql;
+              capturedParams = params;
+              return { affectedRows: 0 };
+            }
+            if (sql.includes('SELECT')) {
+              return [{
+                id: 2,
+                user_id: 1,
+                book_id: 3,
+                pay_type: '1',
+                amount: '10.00',
+                date: '2026-01-02 00:00:00',
+                type_id: 1,
+                type_name: '餐饮',
+                deleted_at: null,
+                version: 9,
+              }];
+            }
+            return [];
+          },
+        });
+
+        const result: any = await ctx.service.bill.moveBook(2, 1, 7, 5);
+
+        assert(result);
+        assert.strictEqual(result.status, 'conflict');
+        assert(result.current);
+        assert.strictEqual(result.current.id, 2);
+        assert.strictEqual(result.current.book_id, 3);
+        assert.strictEqual(result.current.version, 9);
+        assert(capturedSql.includes('WHERE id = ? AND user_id = ? AND deleted_at IS NULL AND version = ?'));
+        assert.deepStrictEqual(capturedParams, [ 7, 2, 1, 5 ]);
+      });
+
+      it('moveBook 提供 base_version 且匹配 → ok', async () => {
+        let capturedSql = '';
+        let capturedParams: any[] = [];
+        mock(app, 'mysql', {
+          query: async (sql: string, params: any[]) => {
+            if (sql.includes('UPDATE bill')) {
+              capturedSql = sql;
+              capturedParams = params;
+              return { affectedRows: 1 };
+            }
+            if (sql.includes('SELECT')) {
+              return [{
+                id: 2,
+                user_id: 1,
+                book_id: 7,
+                pay_type: '1',
+                amount: '10.00',
+                date: '2026-01-02 00:00:00',
+                type_id: 1,
+                type_name: '餐饮',
+                deleted_at: null,
+                version: 6,
+              }];
+            }
+            return [];
+          },
+        });
+
+        const result: any = await ctx.service.bill.moveBook(2, 1, 7, 5);
+
+        assert(result);
+        assert.strictEqual(result.status, 'ok');
+        assert.strictEqual(result.bill.book_id, 7);
+        assert.strictEqual(result.bill.version, 6);
+        assert(capturedSql.includes('AND version = ?'));
+        assert.deepStrictEqual(capturedParams, [ 7, 2, 1, 5 ]);
+      });
+    });
   });
 });
