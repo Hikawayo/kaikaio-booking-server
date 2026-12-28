@@ -42,8 +42,9 @@ describe('test/app/controller/budget.test.ts', () => {
       const token = createToken(1);
       let queryCount = 0;
       mock(app, 'mysql', {
-        query: async () => {
-          queryCount++;
+        query: async (sql: string) => {
+          // 排除 jwtErr 的会话校验查询（user_session / user_session_token），仅统计预算业务查询
+          if (!sql.includes('user_session')) queryCount++;
           return [];
         },
       });
@@ -70,8 +71,9 @@ describe('test/app/controller/budget.test.ts', () => {
         const token = createToken(1);
         let queryCount = 0;
         mock(app, 'mysql', {
-          query: async () => {
-            queryCount++;
+          query: async (sql: string) => {
+            // 排除 jwtErr 的会话校验查询，仅统计预算业务查询
+            if (!sql.includes('user_session')) queryCount++;
             return [];
           },
         });
@@ -114,8 +116,9 @@ describe('test/app/controller/budget.test.ts', () => {
         const token = createToken(1);
         let queryCount = 0;
         mock(app, 'mysql', {
-          query: async () => {
-            queryCount++;
+          query: async (sql: string) => {
+            // 排除 jwtErr 的会话校验查询，仅统计预算业务查询
+            if (!sql.includes('user_session')) queryCount++;
             return [];
           },
         });
@@ -225,8 +228,9 @@ describe('test/app/controller/budget.test.ts', () => {
         const token = createToken(1);
         let queryCount = 0;
         mock(app, 'mysql', {
-          query: async () => {
-            queryCount++;
+          query: async (sql: string) => {
+            // 排除 jwtErr 的会话校验查询，仅统计预算业务查询
+            if (!sql.includes('user_session')) queryCount++;
             return [];
           },
         });
