@@ -588,7 +588,37 @@ describe('test/app/controller/user.test.ts', () => {
         assert(res.body.code === 400);
         assert(res.body.msg === '缺少 refreshToken，无法完成全端下线');
         assert(remoteCalled === false);
-        assert(revokeCalled === false);
+        assert(revokeCalled === true);
+      });
+
+      it('should revoke all local sessions by userId even when refreshToken is missing', async () => {
+        const token = app.jwt.sign(
+          { id: 1, userid: 'u-1', username: 'test' },
+          app.config.jwt.secret,
+          { expiresIn: '1h' }
+        );
+        let revokeParams: any[] | null = null;
+        mock(app, 'curl', async () => {
+          throw new Error('remote should not be called');
+        });
+        mock(app, 'mysql', {
+          query: async (sql: string, params: any[]) => {
+            if (sql.includes('UPDATE user_session SET revoked = 1 WHERE user_id = ? AND revoked = 0')) {
+              revokeParams = params;
+              return { affectedRows: 2 };
+            }
+            return [];
+          },
+        });
+
+        const res = await app.httpRequest()
+          .post('/api/user/logout/all')
+          .set('Authorization', token)
+          .send({});
+
+        assert(res.status === 400);
+        assert(res.body.code === 400);
+        assert.deepStrictEqual(revokeParams, [ 'u-1' ]);
       });
     });
 

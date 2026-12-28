@@ -1088,6 +1088,10 @@ export default class UserController extends Controller {
   async logoutAll(): Promise<void> {
     const { ctx, app } = this;
 
+    // 本地全端撤销优先于请求体校验，避免旧客户端缺 refreshToken 时跳过撤销
+    const userId = ctx.state.user.userid || ctx.state.user.id;
+    const revoked = userId ? await ctx.service.session.revokeAll(userId) : 0;
+
     const body = (ctx.request.body || {}) as { refreshToken?: string };
     const refreshToken = typeof body.refreshToken === 'string' ? body.refreshToken.trim() : '';
     if (!refreshToken) {
@@ -1099,9 +1103,6 @@ export default class UserController extends Controller {
       } as ApiResponse;
       return;
     }
-
-    const userId = ctx.state.user.userid || ctx.state.user.id;
-    const revoked = userId ? await ctx.service.session.revokeAll(userId) : 0;
 
     try {
       const remoteServiceUrl = process.env.REMOTE_USER_SERVICE_URL || 'http://127.0.0.1:4000';
