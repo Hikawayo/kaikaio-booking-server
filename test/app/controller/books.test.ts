@@ -126,7 +126,7 @@ describe('test/app/controller/books.test.ts', () => {
         assert(res.status === 401);
       });
 
-      it('should return empty array when service returns null', async () => {
+      it('should return error when service returns null', async () => {
         const token = app.jwt.sign(
           { id: 1, userid: 1, username: 'test' },
           app.config.jwt.secret,
@@ -141,12 +141,13 @@ describe('test/app/controller/books.test.ts', () => {
           .get('/api/books/list')
           .set('Authorization', token);
 
-        assert(res.status === 200);
-        assert(res.body.code === 200);
-        assert(Array.isArray(res.body.data));
+        assert.strictEqual(res.status, 200);
+        assert.strictEqual(res.body.code, 500);
+        assert.strictEqual(res.body.msg, '系统错误');
+        assert.strictEqual(res.body.data, null);
       });
 
-      it('should return 500 when database throws error', async () => {
+      it('should return 500 when database throws error (issue #41)', async () => {
         const token = app.jwt.sign(
           { id: 1, userid: 1, username: 'test' },
           app.config.jwt.secret,
@@ -163,11 +164,10 @@ describe('test/app/controller/books.test.ts', () => {
           .get('/api/books/list')
           .set('Authorization', token);
 
-        // When service returns null due to error, controller returns empty array with code 200
-        // because of the `|| []` fallback in the controller
-        assert(res.status === 200);
-        assert(res.body.code === 200);
-        assert(Array.isArray(res.body.data));
+        assert.strictEqual(res.status, 200);
+        assert.strictEqual(res.body.code, 500);
+        assert.strictEqual(res.body.msg, '系统错误');
+        assert.strictEqual(res.body.data, null);
       });
     });
 

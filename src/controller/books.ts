@@ -121,9 +121,17 @@ export default class BooksController extends Controller {
         } as ApiResponse;
         return;
       }
-      const data = (await ctx.service.books.list({
+      const data = await ctx.service.books.list({
         userId: user_id,
-      })) || [];
+      });
+      if (!data) {
+        ctx.body = {
+          code: 500,
+          msg: '系统错误',
+          data: null,
+        } as ApiResponse;
+        return;
+      }
 
       ctx.body = {
         code: 200,
