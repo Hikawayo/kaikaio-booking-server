@@ -177,7 +177,8 @@ describe('test/app/service/books.test.ts', () => {
     });
 
     describe('delete() (issue #33)', () => {
-      it('事务内按 SELECT FOR UPDATE -> UPDATE bill -> DELETE books 顺序执行并 commit', async () => {
+      it('事务内按 SELECT FOR UPDATE -> UPDATE bill -> 预算迁移 -> DELETE books 顺序执行并 commit', async () => {
+        // 撞键去重（保留默认账本已有行）由 DELETE ... JOIN 的 SQL 本身保证，mock 仅校验语句与顺序
         const calls: { sql: string; params?: any[] }[] = [];
         let committed = 0;
         let rolledBack = 0;
@@ -186,6 +187,10 @@ describe('test/app/service/books.test.ts', () => {
             calls.push({ sql, params });
             if (sql.includes('SELECT id FROM books')) return [{ id: 5 }];
             if (sql.includes('UPDATE bill')) return { affectedRows: 3 };
+            if (sql.includes('DELETE b FROM budget')) return { affectedRows: 2 };
+            if (sql.includes('UPDATE budget_monthly')) return { affectedRows: 3 };
+            if (sql.includes('UPDATE budget')) return { affectedRows: 3 };
+            if (sql.includes('DELETE bm FROM budget_monthly')) return { affectedRows: 2 };
             if (sql.includes('DELETE FROM books')) return { affectedRows: 1 };
             return { affectedRows: 0 };
           },
@@ -199,7 +204,7 @@ describe('test/app/service/books.test.ts', () => {
         const result = await ctx.service.books.delete(5, 1);
 
         assert.deepStrictEqual(result, { movedBills: 3, deleted: 1 });
-        assert.strictEqual(calls.length, 3);
+        assert.strictEqual(calls.length, 7);
         assert(calls[0].sql.includes('SELECT id FROM books'));
         assert(calls[0].sql.includes('FOR UPDATE'));
         assert.deepStrictEqual(calls[0].params, [ 5, 1 ]);
@@ -207,8 +212,17 @@ describe('test/app/service/books.test.ts', () => {
         assert(calls[1].sql.includes('version = version + 1'));
         assert(!calls[1].sql.includes('deleted_at'));
         assert.deepStrictEqual(calls[1].params, [ 1, 5 ]);
-        assert(calls[2].sql.includes('DELETE FROM books'));
-        assert.deepStrictEqual(calls[2].params, [ 5, 1 ]);
+        assert(calls[2].sql.includes('DELETE b FROM budget'));
+        assert.deepStrictEqual(calls[2].params, [ 1, 5 ]);
+        assert(calls[3].sql.includes('UPDATE budget'));
+        assert(!calls[3].sql.includes('budget_monthly'));
+        assert.deepStrictEqual(calls[3].params, [ 1, 5 ]);
+        assert(calls[4].sql.includes('DELETE bm FROM budget_monthly'));
+        assert.deepStrictEqual(calls[4].params, [ 1, 5 ]);
+        assert(calls[5].sql.includes('UPDATE budget_monthly'));
+        assert.deepStrictEqual(calls[5].params, [ 1, 5 ]);
+        assert(calls[6].sql.includes('DELETE FROM books'));
+        assert.deepStrictEqual(calls[6].params, [ 5, 1 ]);
         assert.strictEqual(committed, 1);
         assert.strictEqual(rolledBack, 0);
       });
