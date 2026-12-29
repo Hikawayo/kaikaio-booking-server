@@ -328,7 +328,7 @@ describe('test/app/controller/user.test.ts', () => {
         assert(res.status === 200);
         assert(res.body.code === 200);
         assert(res.body.data.signature === '');
-        assert(updateCalled === true);
+        assert(updateCalled);
         assert(updateParams && updateParams.signature === '');
       });
 
@@ -664,7 +664,7 @@ describe('test/app/controller/user.test.ts', () => {
         assert(res.body.code === 200);
         assert(res.body.msg === '已全部下线');
         assert(res.body.data.revoked === 3);
-        assert(remoteCalled === true);
+        assert(remoteCalled);
       });
 
       it('should return 400 with clear message when refreshToken is missing', async () => {
@@ -698,7 +698,7 @@ describe('test/app/controller/user.test.ts', () => {
         assert(res.body.code === 400);
         assert(res.body.msg === '缺少 refreshToken，无法完成全端下线');
         assert(remoteCalled === false);
-        assert(revokeCalled === true);
+        assert(revokeCalled);
       });
 
       it('should revoke all local sessions by userId even when refreshToken is missing', async () => {
@@ -813,7 +813,7 @@ describe('test/app/controller/user.test.ts', () => {
 
         assert(res.status === 200);
         assert(res.body.code === 500);
-        assert(revoked === true);
+        assert(revoked);
       });
 
       it('should return 400 with clear message when refreshToken is missing but still revoke local session', async () => {
@@ -842,7 +842,7 @@ describe('test/app/controller/user.test.ts', () => {
         assert(res.body.code === 400);
         assert(res.body.msg === '缺少 refreshToken，无法完成登出');
         assert(remoteCalled === false);
-        assert(revoked === true);
+        assert(revoked);
       });
     });
 
