@@ -99,6 +99,11 @@ export default class TypeService extends Service {
           "DELETE FROM budget WHERE user_id = ? AND scope = 'category' AND category_id = ?",
           [ user_id, id ]
         );
+        // 同步清理该分类的月度预算快照
+        await tx.query(
+          "DELETE FROM budget_monthly WHERE user_id = ? AND scope = 'category' AND category_id = ?",
+          [ user_id, id ]
+        );
         await tx.commit();
         return result as unknown as MysqlResult;
       } catch (e) {

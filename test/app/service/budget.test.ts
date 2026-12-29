@@ -212,6 +212,48 @@ describe('test/app/service/budget.test.ts', () => {
         assert.strictEqual(result.categoryBudgets[0].carriedIn, 0);
         assert.strictEqual(result.categoryBudgets[0].categoryName, '餐饮');
       });
+
+      it('should filter deleted category snapshots in SQL while keeping total row', async () => {
+        const captured: any[] = [];
+        const totalRow = { id: 10, month: '2026-08', scope: 'total', category_id: 0, amount: '900.00', carried_in: '50.00', updated_at: 21 };
+        const activeRow = { id: 11, month: '2026-08', scope: 'category', category_id: 3, amount: '300.00', carried_in: '0.00', updated_at: 22, category_name: '餐饮' };
+        const deletedRow = { id: 12, month: '2026-08', scope: 'category', category_id: 4, amount: '200.00', carried_in: '0.00', updated_at: 23, category_name: null };
+        mock(app, 'mysql', {
+          query: async (sql: string, params: any[]) => {
+            captured.push({ sql, params });
+            if (sql.includes('FROM budget_monthly') && sql.includes('AND m.month = ?')) {
+              // 模拟 SQL 过滤生效后的返回：只保留 total 行与未删除分类行
+              if (sql.includes("(m.scope = 'total' OR t.name IS NOT NULL)")) {
+                return [ totalRow, activeRow ];
+              }
+              return [ totalRow, activeRow, deletedRow ];
+            }
+            return [];
+          },
+        });
+        const result = await ctx.service.budget.getMonthlyConfig(1, '2026-08');
+        assert(result);
+        assert(captured[0].sql.includes("(m.scope = 'total' OR t.name IS NOT NULL)"));
+        assert.strictEqual(result.source, 'snapshot');
+        assert(result.totalBudget);
+        assert.strictEqual(result.totalBudget.amount, 900);
+        assert.strictEqual(result.categoryBudgets.length, 1);
+        assert.strictEqual(result.categoryBudgets[0].categoryId, 3);
+        assert(result.categoryBudgets.every((item: any) => item.categoryName !== ''));
+      });
+
+      it('should fall back to default config when month snapshot only has deleted category rows', async () => {
+        const captured: any[] = [];
+        mockMonthlyDb({ monthlyRows: [], budgetRows, captured });
+        const result = await ctx.service.budget.getMonthlyConfig(1, '2026-08');
+        assert(result);
+        assert.strictEqual(result.source, 'config');
+        assert(result.totalBudget);
+        assert.strictEqual(result.totalBudget.amount, 500);
+        assert.strictEqual(result.categoryBudgets.length, 1);
+        assert.strictEqual(result.categoryBudgets[0].categoryName, '餐饮');
+        assert(captured[0].sql.includes("(m.scope = 'total' OR t.name IS NOT NULL)"));
+      });
     });
 
     describe('saveMonthly()', () => {

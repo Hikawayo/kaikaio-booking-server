@@ -169,12 +169,17 @@ describe('test/app/service/type.test.ts', () => {
 
         assert(result);
         assert.strictEqual((result as any).affectedRows, 1);
-        assert.strictEqual(calls.length, 2);
+        assert.strictEqual(calls.length, 3);
         assert(calls[0].sql.includes('UPDATE type SET is_delete = 1'));
         assert(calls[1].sql.includes('DELETE FROM budget'));
+        assert(!calls[1].sql.includes('DELETE FROM budget_monthly'));
         assert(calls[1].sql.includes("scope = 'category'"));
         assert(calls[1].sql.includes('category_id = ?'));
         assert.deepEqual(calls[1].params, [ '1', 5 ]);
+        assert(calls[2].sql.includes('DELETE FROM budget_monthly'));
+        assert(calls[2].sql.includes("scope = 'category'"));
+        assert(calls[2].sql.includes('category_id = ?'));
+        assert.deepEqual(calls[2].params, [ '1', 5 ]);
         assert.strictEqual(committed, 1);
         assert.strictEqual(rolledBack, 0);
       });

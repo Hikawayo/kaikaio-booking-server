@@ -261,6 +261,7 @@ export default class BudgetService extends Service {
         FROM budget_monthly m
         LEFT JOIN type t ON t.id = m.category_id AND t.is_delete = 0
         WHERE m.user_id = ? AND m.book_id = ? AND m.month = ?
+          AND (m.scope = 'total' OR t.name IS NOT NULL)
         ORDER BY m.category_id ASC
         `,
         [ user_id, safeBookId, month ]
