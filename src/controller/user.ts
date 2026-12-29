@@ -302,7 +302,7 @@ export default class UserController extends Controller {
   async editUserInfo(): Promise<void> {
     const { ctx } = this;
     const { signature, avatar, username } = ctx.request.body as {
-      signature?: string; avatar?: string; username?: string;
+      signature?: string | null; avatar?: string | null; username?: string;
     };
 
     try {
@@ -336,24 +336,30 @@ export default class UserController extends Controller {
       }
 
       const params = {
-        ...userInfo,
+        id: userInfo.id,
       } as User;
 
-      if (signature) {
+      let hasChanges = false;
+
+      if (signature !== undefined && signature !== null && signature !== (userInfo.signature ?? '')) {
         params.signature = signature;
+        hasChanges = true;
       }
-      if (avatar) {
+      if (avatar !== undefined && avatar !== null && avatar !== (userInfo.avatar ?? '')) {
         params.avatar = avatar;
+        hasChanges = true;
       }
 
-      const result = await ctx.service.user.editUserInfo(params);
-      if (!result || result.affectedRows < 1) {
-        ctx.body = {
-          code: 500,
-          msg: '更新用户信息失败',
-          data: null,
-        } as ApiResponse;
-        return;
+      if (hasChanges) {
+        const result = await ctx.service.user.editUserInfo(params);
+        if (!result || result.affectedRows < 1) {
+          ctx.body = {
+            code: 500,
+            msg: '更新用户信息失败',
+            data: null,
+          } as ApiResponse;
+          return;
+        }
       }
 
       ctx.body = {
@@ -361,9 +367,9 @@ export default class UserController extends Controller {
         msg: '请求成功',
         data: {
           id: user_id,
-          signature: params.signature,
-          username: params.username,
-          avatar: params.avatar,
+          signature: signature ?? userInfo.signature,
+          username: userInfo.username,
+          avatar: avatar ?? userInfo.avatar,
         },
       };
     } catch (error) {

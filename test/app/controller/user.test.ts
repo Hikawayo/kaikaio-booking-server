@@ -301,6 +301,116 @@ describe('test/app/controller/user.test.ts', () => {
         assert(res.body.code === 500);
         assert(res.body.msg === '更新用户信息失败');
       });
+
+      it('should clear signature when empty string is passed', async () => {
+        const token = app.jwt.sign(
+          { id: 1, username: 'test', userid: 'remote-user-id' },
+          app.config.jwt.secret,
+          { expiresIn: '1h' }
+        );
+
+        let updateCalled = false;
+        let updateParams: any = null;
+        mock(app, 'mysql', {
+          get: async () => ({ id: 1, username: 'test', signature: 'old', avatar: 'old.png', user_id: 'remote-user-id' }),
+          update: async (_table: string, values: any) => {
+            updateCalled = true;
+            updateParams = values;
+            return { affectedRows: 1 };
+          },
+        });
+
+        const res = await app.httpRequest()
+          .post('/api/user/edit_userinfo')
+          .set('Authorization', token)
+          .send({ signature: '' });
+
+        assert(res.status === 200);
+        assert(res.body.code === 200);
+        assert(res.body.data.signature === '');
+        assert(updateCalled === true);
+        assert(updateParams && updateParams.signature === '');
+      });
+
+      it('should skip update when signature is unchanged', async () => {
+        const token = app.jwt.sign(
+          { id: 1, username: 'test', userid: 'remote-user-id' },
+          app.config.jwt.secret,
+          { expiresIn: '1h' }
+        );
+
+        let updateCalled = false;
+        mock(app, 'mysql', {
+          get: async () => ({ id: 1, username: 'test', signature: 'old', avatar: 'old.png', user_id: 'remote-user-id' }),
+          update: async () => {
+            updateCalled = true;
+            return { affectedRows: 1 };
+          },
+        });
+
+        const res = await app.httpRequest()
+          .post('/api/user/edit_userinfo')
+          .set('Authorization', token)
+          .send({ signature: 'old' });
+
+        assert(res.status === 200);
+        assert(res.body.code === 200);
+        assert(res.body.data.signature === 'old');
+        assert(updateCalled === false);
+      });
+
+      it('should ignore null avatar and skip update', async () => {
+        const token = app.jwt.sign(
+          { id: 1, username: 'test', userid: 'remote-user-id' },
+          app.config.jwt.secret,
+          { expiresIn: '1h' }
+        );
+
+        let updateCalled = false;
+        mock(app, 'mysql', {
+          get: async () => ({ id: 1, username: 'test', signature: 'old', avatar: 'old.png', user_id: 'remote-user-id' }),
+          update: async () => {
+            updateCalled = true;
+            return { affectedRows: 1 };
+          },
+        });
+
+        const res = await app.httpRequest()
+          .post('/api/user/edit_userinfo')
+          .set('Authorization', token)
+          .send({ avatar: null });
+
+        assert(res.status === 200);
+        assert(res.body.code === 200);
+        assert(res.body.data.avatar === 'old.png');
+        assert(updateCalled === false);
+      });
+
+      it('should skip update when no editable fields are provided', async () => {
+        const token = app.jwt.sign(
+          { id: 1, username: 'test', userid: 'remote-user-id' },
+          app.config.jwt.secret,
+          { expiresIn: '1h' }
+        );
+
+        let updateCalled = false;
+        mock(app, 'mysql', {
+          get: async () => ({ id: 1, username: 'test', signature: 'old', avatar: 'old.png', user_id: 'remote-user-id' }),
+          update: async () => {
+            updateCalled = true;
+            return { affectedRows: 1 };
+          },
+        });
+
+        const res = await app.httpRequest()
+          .post('/api/user/edit_userinfo')
+          .set('Authorization', token)
+          .send({});
+
+        assert(res.status === 200);
+        assert(res.body.code === 200);
+        assert(updateCalled === false);
+      });
     });
 
     // 测试 modifyPass - 修改密码
