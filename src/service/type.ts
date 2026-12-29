@@ -46,7 +46,6 @@ export default class TypeService extends Service {
     if (!this.checkDatabase()) return null;
     const { app } = this;
     try {
-      await app.mysql.query('SET NAMES utf8mb4');
       const result = await app.mysql.insert('type', {
         ...params,
         is_delete: 0,
@@ -141,7 +140,6 @@ export default class TypeService extends Service {
         is_delete: 0,
       }));
 
-      await app.mysql.query('SET NAMES utf8mb4');
       const result = await app.mysql.insert('type', insertData);
       return result;
     } catch (error: any) {

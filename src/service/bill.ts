@@ -425,7 +425,6 @@ export default class BillService extends Service {
     const { app } = this;
     const safeBookId = Number(params.book_id) || 0;
     try {
-      await app.mysql.query('SET NAMES utf8mb4');
       // 普通账单幂等：client_local_id 非空时先查重，命中直接返回已存在账单（不新增）
       if (params.client_local_id) {
         const existing = await this.findByClientLocalId(params.user_id, params.client_local_id);
@@ -509,7 +508,6 @@ export default class BillService extends Service {
     if (!this.checkDatabase()) return new Error('Database is disabled');
     const { app } = this;
     try {
-      await app.mysql.query('SET NAMES utf8mb4');
       const result = await app.mysql.insert('bill', params);
       return result;
     } catch (error: any) {

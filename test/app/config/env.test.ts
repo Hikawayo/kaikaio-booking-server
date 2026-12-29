@@ -11,6 +11,7 @@ const MANAGED_ENV = [
   'MYSQL_DATABASE',
   'MYSQL_HOST',
   'MYSQL_PASSWORD',
+  'MYSQL_POOL_SIZE',
   'ENABLE_DATABASE',
   'PORT',
   'APP_PORT',
@@ -133,5 +134,19 @@ describe('test/app/config/env.test.ts', () => {
     assert.throws(() => loadConfig(appInfo), /MYSQL_HOST/);
     applyEnv({ MYSQL_PASSWORD: '' });
     assert.throws(() => loadConfig(appInfo), /MYSQL_PASSWORD/);
+  });
+
+  it('configures mysql connectionLimit from MYSQL_POOL_SIZE with fallback to 10', () => {
+    applyEnv({ MYSQL_POOL_SIZE: '20' });
+    let config = loadConfig(appInfo);
+    assert.strictEqual(config.mysql.client.connectionLimit, 20);
+
+    applyEnv({ MYSQL_POOL_SIZE: '' });
+    config = loadConfig(appInfo);
+    assert.strictEqual(config.mysql.client.connectionLimit, 10);
+
+    applyEnv({ MYSQL_POOL_SIZE: 'abc' });
+    config = loadConfig(appInfo);
+    assert.strictEqual(config.mysql.client.connectionLimit, 10);
   });
 });

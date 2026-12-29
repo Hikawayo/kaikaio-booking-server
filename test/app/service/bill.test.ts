@@ -419,7 +419,7 @@ describe('test/app/service/bill.test.ts', () => {
         // 模拟事务和数据库操作
         // 优化：统一使用 mock(app, 'mysql', ...) 替代 app.mockDataScope
         mock(app, 'mysql', {
-          query: async () => undefined, // 模拟 query 操作 (SET NAMES utf8mb4)
+          query: async () => undefined, // 模拟 query 操作（幂等查重查询返回 undefined）
           insert: async () => ({
             affectedRows: 1, // 模拟插入成功
             insertId: 10, // 模拟新记录ID
@@ -461,7 +461,7 @@ describe('test/app/service/bill.test.ts', () => {
         let insertedParams: any = null;
         mock(app, 'mysql', {
           query: async (sql: string) => {
-            // 查重未命中；SET NAMES utf8mb4 返回 undefined
+            // 查重未命中返回空数组
             if (sql.includes('client_local_id = ?')) return [];
             return undefined;
           },
@@ -938,7 +938,7 @@ describe('test/app/service/bill.test.ts', () => {
         ];
 
         mock(app, 'mysql', {
-          query: async () => undefined, // for SET NAMES utf8mb4
+          query: async () => undefined, // query 无其他用途
           insert: async () => ({
             affectedRows: 2,
             insertId: 10,
