@@ -170,11 +170,11 @@ describe('test/app/service/backup.test.ts', () => {
         assert.strictEqual(summary.books.created, 1);
         assert.strictEqual(summary.types.created, 1);
         assert.deepStrictEqual(summary.bills, { total: 3, restored: 1, updated: 0, skipped: 1, invalid: 1 });
-        // book_name 为 null 的孤立预算与月度预算跳过，不计入默认账本
-        assert.deepStrictEqual(summary.budgets, { restored: 1, updated: 0, skipped: 0, invalid: 1 });
-        assert.deepStrictEqual(summary.budget_monthly, { restored: 0, updated: 0, skipped: 0, invalid: 1 });
+        // book_name 为 null/缺省映射到默认账本 0（与账单恢复口径一致），不再当孤儿跳过
+        assert.deepStrictEqual(summary.budgets, { restored: 2, updated: 0, skipped: 0, invalid: 0 });
+        assert.deepStrictEqual(summary.budget_monthly, { restored: 1, updated: 0, skipped: 0, invalid: 0 });
         assert.strictEqual(summary.config_sync.restored, 1);
-        assert.strictEqual(summary.errorCount, 3);
+        assert.strictEqual(summary.errorCount, 1);
         assert.strictEqual(summary.errors[0].section, 'bills');
         assert.strictEqual(summary.errors[0].index, 2);
         assert.strictEqual(committed, true);
@@ -186,12 +186,18 @@ describe('test/app/service/backup.test.ts', () => {
         assert.strictEqual(insertedBills[0].client_local_id, 'loc-new');
         assert.strictEqual(insertedBills[0].date, '2026-03-19 12:00:00');
         assert.strictEqual(insertedBills[0].amount, 50);
-        // 已存在的 book/type 不重复创建，预算分类映射到已有 type id=2；孤立预算不写入默认账本
-        const budgetInsert = queries.find(q => q.sql.startsWith('INSERT INTO budget (user_id, book_id, scope, category_id'));
-        assert(budgetInsert);
-        assert.deepStrictEqual(budgetInsert!.params.slice(0, 4), [ 1, 20, 'category', 2 ]);
-        assert(!queries.some(q => q.sql.startsWith('INSERT INTO budget (user_id, book_id, scope, category_id') && q.params[1] === 0));
-        assert(!queries.some(q => q.sql.startsWith('INSERT INTO budget_monthly')));
+        // 已存在的 book/type 不重复创建，预算分类映射到已有 type id=2；空 book_name 落默认账本 0
+        const budgetInserts = queries.filter(q => q.sql.startsWith('INSERT INTO budget (user_id, book_id, scope, category_id'));
+        assert.strictEqual(budgetInserts.length, 2);
+        const defaultBudgetInsert = budgetInserts.find(q => q.params[1] === 0);
+        assert(defaultBudgetInsert);
+        assert.deepStrictEqual(defaultBudgetInsert!.params.slice(0, 4), [ 1, 0, 'total', 0 ]);
+        const namedBudgetInsert = budgetInserts.find(q => q.params[1] === 20);
+        assert(namedBudgetInsert);
+        assert.deepStrictEqual(namedBudgetInsert!.params.slice(0, 4), [ 1, 20, 'category', 2 ]);
+        const monthlyInsert = queries.find(q => q.sql.startsWith('INSERT INTO budget_monthly'));
+        assert(monthlyInsert);
+        assert.strictEqual(monthlyInsert!.params[1], 0);
         assert(queries.some(q => q.sql.startsWith('INSERT INTO config_sync') && q.params[3] === '{"name":"早餐"}'));
       });
 
@@ -243,11 +249,11 @@ describe('test/app/service/backup.test.ts', () => {
         assert.strictEqual(summary.bills.updated, 1);
         assert.strictEqual(summary.bills.restored, 0);
         assert.strictEqual(summary.bills.skipped, 0);
-        assert.strictEqual(summary.budgets.updated, 0);
+        assert.strictEqual(summary.budgets.updated, 1);
         assert.strictEqual(summary.budgets.restored, 1);
-        assert.strictEqual(summary.budgets.invalid, 1);
-        assert.strictEqual(summary.budget_monthly.updated, 0);
-        assert.strictEqual(summary.budget_monthly.invalid, 1);
+        assert.strictEqual(summary.budgets.invalid, 0);
+        assert.strictEqual(summary.budget_monthly.updated, 1);
+        assert.strictEqual(summary.budget_monthly.invalid, 0);
         assert.strictEqual(summary.config_sync.updated, 1);
 
         const billUpdate = queries.find(q => q.sql.includes('UPDATE bill SET type_id'));
@@ -256,12 +262,17 @@ describe('test/app/service/backup.test.ts', () => {
         assert.strictEqual(billUpdate!.params[5], '新备注');
         assert.strictEqual(billUpdate!.params[6], 10);
         assert.strictEqual(billUpdate!.params[7], 1);
-        assert(!queries.some(q => q.sql.startsWith('UPDATE budget SET amount')));
-        assert(!queries.some(q => q.sql.startsWith('UPDATE budget_monthly SET amount')));
+        // 空 book_name 命中默认账本 0 的既有预算行，overwrite 策略下走 UPDATE
+        const budgetUpdate = queries.find(q => q.sql.startsWith('UPDATE budget SET amount'));
+        assert(budgetUpdate);
+        assert.strictEqual(budgetUpdate!.params[3], 0);
+        const monthlyUpdate = queries.find(q => q.sql.startsWith('UPDATE budget_monthly SET amount'));
+        assert(monthlyUpdate);
+        assert.strictEqual(monthlyUpdate!.params[4], 0);
         assert(queries.some(q => q.sql.startsWith('UPDATE config_sync SET payload')));
       });
 
-      it('恢复 budgets 时跳过 book_name 为 null 的孤立预算，其余合法预算正常恢复', async () => {
+      it('恢复 budgets 时 book_name 为 null 的预算恢复进默认账本 0，具名预算正常恢复', async () => {
         const queries: Array<{ sql: string; params: any[] }> = [];
         const tx = {
           query: async (sql: string, params: any[] = []) => {
@@ -292,16 +303,16 @@ describe('test/app/service/backup.test.ts', () => {
         const summary = await ctx.service.backup.restoreData(1, backup, 'skip');
 
         assert(summary);
-        assert.deepStrictEqual(summary.budgets, { restored: 1, updated: 0, skipped: 0, invalid: 1 });
+        assert.deepStrictEqual(summary.budgets, { restored: 2, updated: 0, skipped: 0, invalid: 0 });
         assert.strictEqual(summary.books.created, 1);
-        assert(summary.errors.some(e => e.section === 'budgets' && e.index === 0 && e.reason === '预算缺少账本名称（孤立数据），已跳过'));
         const budgetInserts = queries.filter(q => q.sql.startsWith('INSERT INTO budget ('));
-        assert.strictEqual(budgetInserts.length, 1);
-        assert.strictEqual(budgetInserts[0].params[1], 20);
-        assert(!queries.some(q => q.sql.includes('INTO budget') && q.params[1] === 0));
+        assert.strictEqual(budgetInserts.length, 2);
+        // 第一条空 book_name 落默认账本 0，第二条具名账本补建后落新 id 20
+        assert.strictEqual(budgetInserts[0].params[1], 0);
+        assert.strictEqual(budgetInserts[1].params[1], 20);
       });
 
-      it('恢复 budget_monthly 时跳过 book_name 为 null 的孤立月度预算，其余合法项正常恢复', async () => {
+      it('恢复 budget_monthly 时 book_name 为 null 的快照恢复进默认账本 0，具名项正常恢复', async () => {
         const queries: Array<{ sql: string; params: any[] }> = [];
         const tx = {
           query: async (sql: string, params: any[] = []) => {
@@ -332,12 +343,12 @@ describe('test/app/service/backup.test.ts', () => {
         const summary = await ctx.service.backup.restoreData(1, backup, 'skip');
 
         assert(summary);
-        assert.deepStrictEqual(summary.budget_monthly, { restored: 1, updated: 0, skipped: 0, invalid: 1 });
-        assert(summary.errors.some(e => e.section === 'budget_monthly' && e.index === 0 && e.reason === '预算缺少账本名称（孤立数据），已跳过'));
+        assert.deepStrictEqual(summary.budget_monthly, { restored: 2, updated: 0, skipped: 0, invalid: 0 });
         const monthlyInserts = queries.filter(q => q.sql.startsWith('INSERT INTO budget_monthly'));
-        assert.strictEqual(monthlyInserts.length, 1);
-        assert.deepStrictEqual(monthlyInserts[0].params.slice(1, 4), [ 20, '2026-04', 'total' ]);
-        assert(!queries.some(q => q.sql.startsWith('INSERT INTO budget_monthly') && q.params[1] === 0));
+        assert.strictEqual(monthlyInserts.length, 2);
+        // 第一条空 book_name 落默认账本 0，第二条具名账本补建后落新 id 20
+        assert.deepStrictEqual(monthlyInserts[0].params.slice(1, 4), [ 0, '2026-03', 'total' ]);
+        assert.deepStrictEqual(monthlyInserts[1].params.slice(1, 4), [ 20, '2026-04', 'total' ]);
       });
 
       it('should rollback and return null when a write fails', async () => {
