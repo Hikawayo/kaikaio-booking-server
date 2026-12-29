@@ -484,11 +484,7 @@ export default class BackupService extends Service {
         });
         for (let index = 0; index < budgetsIn.length; index++) {
           const item = budgetsIn[index] || {};
-          if (typeof item.book_name !== 'string' || !item.book_name.trim()) {
-            summary.budgets.invalid++;
-            pushError('budgets', index, '预算缺少账本名称（孤立数据），已跳过');
-            continue;
-          }
+          // 允许空/缺省 book_name，由 ensureBook 映射到默认账本 0（与账单恢复口径一致）
           const scope = String(item.scope || '');
           const amount = Number(item.amount);
           if (![ 'total', 'category' ].includes(scope) || !Number.isFinite(amount) || amount <= 0 || amount > MAX_BUDGET_AMOUNT) {
@@ -545,11 +541,7 @@ export default class BackupService extends Service {
         });
         for (let index = 0; index < monthlyIn.length; index++) {
           const item = monthlyIn[index] || {};
-          if (typeof item.book_name !== 'string' || !item.book_name.trim()) {
-            summary.budget_monthly.invalid++;
-            pushError('budget_monthly', index, '预算缺少账本名称（孤立数据），已跳过');
-            continue;
-          }
+          // 允许空/缺省 book_name，由 ensureBook 映射到默认账本 0（与账单恢复口径一致）
           const scope = String(item.scope || '');
           const month = String(item.month || '');
           const amount = Number(item.amount);
