@@ -164,9 +164,10 @@ export default class SyncService extends Service {
             continue;
           }
 
+          const rev = await this.nextRev(tx);
           const payloadStr = payload === undefined || payload === null ? null : JSON.stringify(payload);
           const deletedFlag = deleted ? 1 : 0;
-          upsertParams.push(user_id, type, config_id, payloadStr, deletedFlag, updated_at);
+          upsertParams.push(user_id, type, config_id, payloadStr, deletedFlag, updated_at, rev);
           upsertCount++;
 
           if (isNew) {
@@ -190,11 +191,11 @@ export default class SyncService extends Service {
           });
         }
 
-        // 合并全部 accepted 条目为一条多值 upsert（不手工指定 rev，由 AUTO_INCREMENT 分配）
+        // 合并全部 accepted 条目为一条多值 upsert（rev 由全局序列表显式分配，INSERT 与 UPDATE 分支统一写入）
         if (upsertCount > 0) {
-          const valuesSql = Array.from({ length: upsertCount }, () => '(?, ?, ?, ?, ?, ?)').join(', ');
+          const valuesSql = Array.from({ length: upsertCount }, () => '(?, ?, ?, ?, ?, ?, ?)').join(', ');
           await tx.query(
-            `INSERT INTO config_sync (user_id, type, config_id, payload, deleted, updated_at) VALUES ${valuesSql} ON DUPLICATE KEY UPDATE payload = VALUES(payload), deleted = VALUES(deleted), updated_at = VALUES(updated_at)`,
+            `INSERT INTO config_sync (user_id, type, config_id, payload, deleted, updated_at, rev) VALUES ${valuesSql} ON DUPLICATE KEY UPDATE payload = VALUES(payload), deleted = VALUES(deleted), updated_at = VALUES(updated_at), rev = VALUES(rev)`,
             upsertParams
           );
         }
@@ -228,6 +229,13 @@ export default class SyncService extends Service {
       this.logger.error('Service - Sync - push - Error:', error.message);
       return null;
     }
+  }
+
+  // 从 sync_rev_seq 全局序列表取下一个 rev（同事务内自增后读回，行锁串行化并发 push）
+  private async nextRev(tx: any): Promise<number> {
+    await tx.query('UPDATE sync_rev_seq SET seq = seq + 1 WHERE id = 1');
+    const rows: any[] = await tx.query('SELECT seq FROM sync_rev_seq WHERE id = 1');
+    return Number(rows[0]?.seq ?? 0);
   }
 
   private parsePayload(payload: string | null): any {

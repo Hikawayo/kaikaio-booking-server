@@ -97,16 +97,21 @@ describe('test/app/service/sync.test.ts', () => {
     describe('push()', () => {
       it('should accept new item and return rev and cursor', async () => {
         const calls: { sql: string; params?: any[] }[] = [];
+        let seq = 100;
         let committed = 0;
         let rolledBack = 0;
         const fakeConn = {
           query: async (sql: string, params?: any[]) => {
             calls.push({ sql, params });
+            if (sql.includes('sync_rev_seq')) {
+              if (sql.trim().startsWith('UPDATE')) { seq++; return { affectedRows: 1 }; }
+              return [{ seq }];
+            }
             if (sql.includes('COUNT(*)')) return [];
             if (sql.includes('FOR UPDATE')) return [];
             if (sql.includes('INSERT INTO config_sync')) return { affectedRows: 1, insertId: 1 };
             if (sql.includes('SELECT type, config_id, rev')) {
-              return [{ type: 'recurring_bill', config_id: 'cfg-1', rev: 3 }];
+              return [{ type: 'recurring_bill', config_id: 'cfg-1', rev: seq }];
             }
             return [];
           },
@@ -129,10 +134,10 @@ describe('test/app/service/sync.test.ts', () => {
         const upserts = calls.filter(c => c.sql.includes('INSERT INTO config_sync'));
         assert(upserts.length === 1);
         assert(upserts[0].sql.includes('ON DUPLICATE KEY UPDATE'));
-        assert.deepEqual(upserts[0].params, [ 1, 'recurring_bill', 'cfg-1', '{"amount":100}', 0, 1000 ]);
+        assert.deepEqual(upserts[0].params, [ 1, 'recurring_bill', 'cfg-1', '{"amount":100}', 0, 1000, 101 ]);
         assert(result.results[0].accepted === true);
-        assert(result.results[0].rev === 3);
-        assert(result.cursor === 3);
+        assert(result.results[0].rev === 101);
+        assert(result.cursor === 101);
         assert(typeof result.serverTime === 'number');
         assert.strictEqual(committed, 1);
         assert.strictEqual(rolledBack, 0);
@@ -140,11 +145,16 @@ describe('test/app/service/sync.test.ts', () => {
 
       it('should reject older item by LWW and return existing rev', async () => {
         const calls: string[] = [];
+        let seq = 100;
         let committed = 0;
         let rolledBack = 0;
         const fakeConn = {
           query: async (sql: string) => {
             calls.push(sql);
+            if (sql.includes('sync_rev_seq')) {
+              if (sql.trim().startsWith('UPDATE')) { seq++; return { affectedRows: 1 }; }
+              return [{ seq }];
+            }
             if (sql.includes('COUNT(*)')) return [];
             if (sql.includes('FOR UPDATE')) {
               return [{ type: 'recurring_bill', config_id: 'cfg-1', payload: null, deleted: 0, updated_at: 2000, rev: 7 }];
@@ -174,6 +184,8 @@ describe('test/app/service/sync.test.ts', () => {
 
         assert(result);
         assert(!calls.some(sql => sql.includes('INSERT INTO config_sync')));
+        assert(!calls.some(sql => sql.includes('UPDATE sync_rev_seq')));
+        assert(seq === 100);
         assert(result.results[0].accepted === false);
         assert(result.results[0].updatedAt === 2000);
         assert(result.results[0].rev === 7);
@@ -183,10 +195,15 @@ describe('test/app/service/sync.test.ts', () => {
       });
 
       it('should reject new item when type limit reached', async () => {
+        let seq = 100;
         let committed = 0;
         let rolledBack = 0;
         const fakeConn = {
           query: async (sql: string) => {
+            if (sql.includes('sync_rev_seq')) {
+              if (sql.trim().startsWith('UPDATE')) { seq++; return { affectedRows: 1 }; }
+              return [{ seq }];
+            }
             if (sql.includes('COUNT(*)')) return [{ type: 'recurring_bill', cnt: 50 }];
             if (sql.includes('FOR UPDATE')) return [];
             if (sql.includes('INSERT INTO config_sync')) {
@@ -210,6 +227,7 @@ describe('test/app/service/sync.test.ts', () => {
         }]);
 
         assert(result);
+        assert(seq === 100);
         assert(result.results[0].accepted === false);
         assert(result.results[0].rev === 0);
         assert(result.cursor === 0);
@@ -218,17 +236,24 @@ describe('test/app/service/sync.test.ts', () => {
       });
 
       it('should accept updated item and return its rev', async () => {
+        const calls: { sql: string; params?: any[] }[] = [];
+        let seq = 100;
         let committed = 0;
         let rolledBack = 0;
         const fakeConn = {
-          query: async (sql: string) => {
+          query: async (sql: string, params?: any[]) => {
+            calls.push({ sql, params });
+            if (sql.includes('sync_rev_seq')) {
+              if (sql.trim().startsWith('UPDATE')) { seq++; return { affectedRows: 1 }; }
+              return [{ seq }];
+            }
             if (sql.includes('COUNT(*)')) return [];
             if (sql.includes('FOR UPDATE')) {
               return [{ type: 'recurring_bill', config_id: 'cfg-1', payload: '{}', deleted: 0, updated_at: 1000, rev: 4 }];
             }
             if (sql.includes('INSERT INTO config_sync')) return { affectedRows: 1 };
             if (sql.includes('SELECT type, config_id, rev')) {
-              return [{ type: 'recurring_bill', config_id: 'cfg-1', rev: 4 }];
+              return [{ type: 'recurring_bill', config_id: 'cfg-1', rev: seq }];
             }
             return [];
           },
@@ -248,21 +273,29 @@ describe('test/app/service/sync.test.ts', () => {
         }]);
 
         assert(result);
+        const upserts = calls.filter(c => c.sql.includes('INSERT INTO config_sync'));
+        assert(upserts.length === 1);
+        assert(upserts[0].sql.includes('rev = VALUES(rev)'));
         assert(result.results[0].accepted === true);
-        assert(result.results[0].rev === 4);
-        assert(result.cursor === 4);
+        assert(result.results[0].rev === 101);
+        assert(result.cursor === 101);
         assert.strictEqual(committed, 1);
         assert.strictEqual(rolledBack, 0);
       });
 
       it('should batch multiple items into 1 count, 1 select, 1 upsert and 1 rev select', async () => {
         const calls: { sql: string; params?: any[] }[] = [];
+        let seq = 100;
         let directQueryCalls = 0;
         let committed = 0;
         let rolledBack = 0;
         const fakeConn = {
           query: async (sql: string, params?: any[]) => {
             calls.push({ sql, params });
+            if (sql.includes('sync_rev_seq')) {
+              if (sql.trim().startsWith('UPDATE')) { seq++; return { affectedRows: 1 }; }
+              return [{ seq }];
+            }
             if (sql.includes('COUNT(*)')) return [];
             if (sql.includes('FOR UPDATE')) {
               return [{ type: 'recurring_bill', config_id: 'cfg-old', payload: null, deleted: 0, updated_at: 5000, rev: 9 }];
@@ -270,9 +303,9 @@ describe('test/app/service/sync.test.ts', () => {
             if (sql.includes('INSERT INTO config_sync')) return { affectedRows: 3 };
             if (sql.includes('SELECT type, config_id, rev')) {
               return [
-                { type: 'recurring_bill', config_id: 'cfg-1', rev: 10 },
-                { type: 'recurring_bill', config_id: 'cfg-2', rev: 11 },
-                { type: 'bill_template', config_id: 'tpl-1', rev: 5 },
+                { type: 'recurring_bill', config_id: 'cfg-1', rev: 101 },
+                { type: 'recurring_bill', config_id: 'cfg-2', rev: 102 },
+                { type: 'bill_template', config_id: 'tpl-1', rev: 103 },
                 { type: 'recurring_bill', config_id: 'cfg-old', rev: 9 },
               ];
             }
@@ -297,7 +330,7 @@ describe('test/app/service/sync.test.ts', () => {
         ]);
 
         assert(result);
-        assert.strictEqual(calls.length, 4);
+        assert.strictEqual(calls.length, 10);
         assert.strictEqual(directQueryCalls, 0);
         const countCalls = calls.filter(c => c.sql.includes('COUNT(*)'));
         const selectCalls = calls.filter(c => c.sql.includes('FOR UPDATE'));
@@ -308,24 +341,29 @@ describe('test/app/service/sync.test.ts', () => {
         assert.strictEqual(upsertCalls.length, 1);
         assert.strictEqual(revSelectCalls.length, 1);
         assert(selectCalls[0].sql.includes('(type, config_id) IN ((?, ?), (?, ?), (?, ?), (?, ?))'));
-        assert(upsertCalls[0].params && upsertCalls[0].params.length === 3 * 6);
+        assert(upsertCalls[0].params && upsertCalls[0].params.length === 3 * 7);
         assert(revSelectCalls[0].params && revSelectCalls[0].params.length === 1 + 4 * 2);
         assert.deepEqual(result.results.map(r => r.accepted), [ true, true, true, false ]);
-        assert(result.results[0].rev === 10);
-        assert(result.results[1].rev === 11);
-        assert(result.results[2].rev === 5);
+        assert(result.results[0].rev === 101);
+        assert(result.results[1].rev === 102);
+        assert(result.results[2].rev === 103);
         assert(result.results[3].rev === 9);
-        assert(result.cursor === 11);
+        assert(result.cursor === 103);
         assert.strictEqual(committed, 1);
         assert.strictEqual(rolledBack, 0);
       });
 
       it('should rollback and return null when upsert fails', async () => {
+        let seq = 100;
         let committed = 0;
         let rolledBack = 0;
         let revSelectCalled = false;
         const fakeConn = {
           query: async (sql: string) => {
+            if (sql.includes('sync_rev_seq')) {
+              if (sql.trim().startsWith('UPDATE')) { seq++; return { affectedRows: 1 }; }
+              return [{ seq }];
+            }
             if (sql.includes('COUNT(*)')) return [];
             if (sql.includes('FOR UPDATE')) return [];
             if (sql.includes('INSERT INTO config_sync')) {
@@ -359,16 +397,21 @@ describe('test/app/service/sync.test.ts', () => {
 
       it('should process duplicate (type, id) within same batch in request order', async () => {
         const calls: { sql: string; params?: any[] }[] = [];
+        let seq = 100;
         let committed = 0;
         let rolledBack = 0;
         const fakeConn = {
           query: async (sql: string, params?: any[]) => {
             calls.push({ sql, params });
+            if (sql.includes('sync_rev_seq')) {
+              if (sql.trim().startsWith('UPDATE')) { seq++; return { affectedRows: 1 }; }
+              return [{ seq }];
+            }
             if (sql.includes('COUNT(*)')) return [];
             if (sql.includes('FOR UPDATE')) return [];
             if (sql.includes('INSERT INTO config_sync')) return { affectedRows: 2 };
             if (sql.includes('SELECT type, config_id, rev')) {
-              return [{ type: 'recurring_bill', config_id: 'cfg-dup', rev: 12 }];
+              return [{ type: 'recurring_bill', config_id: 'cfg-dup', rev: 102 }];
             }
             return [];
           },
@@ -393,16 +436,126 @@ describe('test/app/service/sync.test.ts', () => {
 
         const upsertCalls = calls.filter(c => c.sql.includes('INSERT INTO config_sync'));
         assert.strictEqual(upsertCalls.length, 1);
-        assert(upsertCalls[0].params && upsertCalls[0].params.length === 2 * 6);
+        assert(upsertCalls[0].params && upsertCalls[0].params.length === 2 * 7);
 
         assert.strictEqual(result.results.length, 3);
         assert(result.results[0].accepted === true);
         assert(result.results[1].accepted === true);
         assert(result.results[2].accepted === false);
         assert(result.results[2].updatedAt === 1500);
-        assert(result.results[0].rev === 12);
-        assert(result.results[1].rev === 12);
-        assert(result.cursor === 12);
+        // results 的 rev 统一回填库中该行最终 rev（同 key 取最后写入值 102），与 pull 语义一致
+        assert(result.results[0].rev === 102);
+        assert(result.results[1].rev === 102);
+        assert(result.results[2].rev === 102);
+        assert(result.cursor === 102);
+        assert.strictEqual(committed, 1);
+        assert.strictEqual(rolledBack, 0);
+      });
+
+      it('should assign fresh increasing rev to an update so incremental pull sees it', async () => {
+        const calls: { sql: string; params?: any[] }[] = [];
+        const existingRev = 4;
+        let seq = 100;
+        let committed = 0;
+        let rolledBack = 0;
+        const fakeConn = {
+          query: async (sql: string, params?: any[]) => {
+            calls.push({ sql, params });
+            if (sql.includes('sync_rev_seq')) {
+              if (sql.trim().startsWith('UPDATE')) { seq++; return { affectedRows: 1 }; }
+              return [{ seq }];
+            }
+            if (sql.includes('COUNT(*)')) return [];
+            if (sql.includes('FOR UPDATE')) {
+              return [{ type: 'recurring_bill', config_id: 'cfg-1', payload: '{"amount":100}', deleted: 0, updated_at: 1000, rev: existingRev }];
+            }
+            if (sql.includes('INSERT INTO config_sync')) return { affectedRows: 1 };
+            if (sql.includes('SELECT type, config_id, rev')) {
+              return [{ type: 'recurring_bill', config_id: 'cfg-1', rev: seq }];
+            }
+            return [];
+          },
+          commit: async () => { committed++; },
+          rollback: async () => { rolledBack++; },
+        };
+        mock(app, 'mysql', {
+          beginTransaction: async () => fakeConn,
+        });
+
+        const result = await ctx.service.sync.push(1, [{
+          type: 'recurring_bill',
+          id: 'cfg-1',
+          payload: { amount: 300 },
+          deleted: false,
+          updated_at: 2000,
+        }]);
+
+        assert(result);
+        const upserts = calls.filter(c => c.sql.includes('INSERT INTO config_sync'));
+        assert(upserts.length === 1);
+        assert(upserts[0].sql && upserts[0].sql.includes('rev = VALUES(rev)'));
+        const params = upserts[0].params || [];
+        const writtenRev = params[params.length - 1];
+        assert(writtenRev > existingRev);
+        assert(writtenRev === 101);
+        assert(result.results[0].accepted === true);
+        assert(result.results[0].rev === 101);
+        assert(result.cursor === 101);
+        assert.strictEqual(committed, 1);
+        assert.strictEqual(rolledBack, 0);
+      });
+
+      it('should keep cursor monotonically non-decreasing for all-rejected batch', async () => {
+        const calls: { sql: string; params?: any[] }[] = [];
+        let seq = 100;
+        let committed = 0;
+        let rolledBack = 0;
+        const fakeConn = {
+          query: async (sql: string, params?: any[]) => {
+            calls.push({ sql, params });
+            if (sql.includes('sync_rev_seq')) {
+              if (sql.trim().startsWith('UPDATE')) { seq++; return { affectedRows: 1 }; }
+              return [{ seq }];
+            }
+            if (sql.includes('COUNT(*)')) return [];
+            if (sql.includes('FOR UPDATE')) {
+              return [
+                { type: 'recurring_bill', config_id: 'cfg-1', payload: null, deleted: 0, updated_at: 2000, rev: 7 },
+                { type: 'recurring_bill', config_id: 'cfg-2', payload: null, deleted: 0, updated_at: 2000, rev: 5 },
+              ];
+            }
+            if (sql.includes('INSERT INTO config_sync')) {
+              throw new Error('should not upsert rejected item');
+            }
+            if (sql.includes('SELECT type, config_id, rev')) {
+              return [
+                { type: 'recurring_bill', config_id: 'cfg-1', rev: 7 },
+                { type: 'recurring_bill', config_id: 'cfg-2', rev: 5 },
+              ];
+            }
+            return [];
+          },
+          commit: async () => { committed++; },
+          rollback: async () => { rolledBack++; },
+        };
+        mock(app, 'mysql', {
+          beginTransaction: async () => fakeConn,
+        });
+
+        const result = await ctx.service.sync.push(1, [
+          { type: 'recurring_bill', id: 'cfg-1', payload: { amount: 100 }, deleted: false, updated_at: 1000 },
+          { type: 'recurring_bill', id: 'cfg-2', payload: { amount: 200 }, deleted: false, updated_at: 1500 },
+        ]);
+
+        assert(result);
+        const seqUpdates = calls.filter(c => c.sql.trim().startsWith('UPDATE') && c.sql.includes('sync_rev_seq'));
+        assert.strictEqual(seqUpdates.length, 0);
+        assert(seq === 100);
+        assert.deepEqual(result.results.map(r => r.accepted), [ false, false ]);
+        assert(result.results[0].rev === 7);
+        assert(result.results[1].rev === 5);
+        assert(result.cursor === 7);
+        assert(result.cursor > 0);
         assert.strictEqual(committed, 1);
         assert.strictEqual(rolledBack, 0);
       });

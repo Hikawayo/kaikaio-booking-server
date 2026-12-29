@@ -99,7 +99,7 @@ export default class SyncController extends Controller {
    * /api/sync/push:
    *   post:
    *     summary: 批量推送配置
-   *     description: 单次最多 100 条；冲突按 updatedAt 最后写入优先（LWW）；响应 data.cursor 为服务端单调游标，供下次 pull 作为 since（serverTime 已废弃，仅为兼容保留）
+   *     description: 单次最多 100 条；冲突按 updatedAt 最后写入优先（LWW）；响应 data.cursor 为服务端单调游标且单调非递减，客户端可直接作为下次 pull 的 since（serverTime 已废弃，仅为兼容保留）
    *     tags: [Sync]
    *     security:
    *       - BearerAuth: []
