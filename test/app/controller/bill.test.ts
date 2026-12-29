@@ -1026,6 +1026,39 @@ describe('test/app/controller/bill.test.ts', () => {
           { type_id: 2, type_name: '工资', pay_type: 2, amount: 5000, number: 5000 },
         ]);
       });
+
+      it('should not query bill detail rows or COUNT for totals (issue #52)', async () => {
+        const token = createToken(1);
+        const sqls: string[] = [];
+        mock(app, 'mysql', {
+          query: async (sql: string) => {
+            sqls.push(sql);
+            if (sql.includes('GROUP BY')) {
+              return [{ type_id: 1, type_name: '餐饮', pay_type: 1, amount: 1000 }];
+            }
+            // SUM 聚合必须返回行（空区间时 mysql2 返回 SUM=NULL，mock 对齐为 0）
+            if (sql.includes('SUM(amount)')) {
+              return [{ 'SUM(amount)': 0 }];
+            }
+            return [];
+          },
+        });
+        const res = await app.httpRequest()
+          .get('/api/bill/data')
+          .set('Authorization', token)
+          .query({ start: '2026-01-01', end: '2026-12-31' });
+        assert(res.status === 200);
+        assert.strictEqual(res.body.code, 200);
+        // 只审计 bill 侧 SQL（jwtErr 中间件的会话统计 SQL 与本接口无关）
+        const billSqls = sqls.filter(sql => /FROM\s+bill/i.test(sql));
+        const sumSqls = billSqls.filter(sql => sql.includes('SUM(amount)'));
+        // 2 条 SUM 聚合 + 1 条 typeBreakdown GROUP BY，不再出现明细行/COUNT/排序
+        assert(billSqls.length === 3, 'bill query count: ' + billSqls.length);
+        assert(sumSqls.length === 2);
+        assert(sumSqls.every(sql => !sql.includes('COUNT(*)')));
+        assert(sumSqls.every(sql => !/LEFT JOIN/i.test(sql)));
+        assert(sumSqls.every(sql => !/ORDER BY/i.test(sql)));
+      });
     });
 
     describe('queyBillByMonthly()', () => {
@@ -2347,7 +2380,7 @@ describe('test/app/controller/bill.test.ts', () => {
         assert.strictEqual(res.body.data.current.version, 5);
         assert.strictEqual(res.body.data.current.amount, 88);
         const billUpdate = updateCalls.find(q => q.sql.includes('UPDATE bill'));
-        assert(billUpdate);
+        if (!billUpdate) throw new Error('billUpdate not captured');
         assert(billUpdate.sql.includes('AND version = ?'));
         assert.strictEqual(billUpdate.params[billUpdate.params.length - 1], 3);
       });
@@ -2387,7 +2420,7 @@ describe('test/app/controller/bill.test.ts', () => {
         assert.strictEqual(res.body.data.version, 4);
         assert.strictEqual(res.body.data.client_local_id, '');
         const billUpdate = updateCalls.find(q => q.sql.includes('UPDATE bill'));
-        assert(billUpdate);
+        if (!billUpdate) throw new Error('billUpdate not captured');
         assert.strictEqual(billUpdate.params[billUpdate.params.length - 1], 3);
       });
 
@@ -2421,7 +2454,7 @@ describe('test/app/controller/bill.test.ts', () => {
         assert.strictEqual(res.body.data.client_local_id, 'loc-1');
         assert(!('alreadyDeleted' in res.body.data));
         const billUpdate = updateCalls.find(q => q.sql.includes('UPDATE bill'));
-        assert(billUpdate);
+        if (!billUpdate) throw new Error('billUpdate not captured');
         assert(billUpdate.sql.includes('AND version = ?'));
         assert.strictEqual(billUpdate.params[billUpdate.params.length - 1], 1);
       });
@@ -2498,7 +2531,7 @@ describe('test/app/controller/bill.test.ts', () => {
         assert.strictEqual(res.body.data.current.version, 7);
         assert.strictEqual(res.body.data.current.book_id, 0);
         const billUpdate = updateCalls.find(q => q.sql.includes('UPDATE bill'));
-        assert(billUpdate);
+        if (!billUpdate) throw new Error('billUpdate not captured');
         assert(billUpdate.sql.includes('AND version = ?'));
         assert.deepStrictEqual(billUpdate.params, [ 0, 2, 1, 3 ]);
       });

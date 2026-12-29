@@ -1486,7 +1486,8 @@ export default class BillController extends Controller {
           book_id: bookId,
           start,
           end,
-          isAll: true,
+          isTotalsOnly: true,
+          withSummary: true,
         }),
         ctx.service.bill.typeBreakdown({
           id: user_id,

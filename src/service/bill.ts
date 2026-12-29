@@ -20,6 +20,7 @@ interface ListParams {
   pageSize?: number;
   isAll?: boolean;
   withSummary?: boolean;
+  isTotalsOnly?: boolean;
   type_id?: string | number;
 }
 
@@ -186,6 +187,7 @@ export default class BillService extends Service {
     pageSize = 10,
     isAll = false,
     withSummary = true,
+    isTotalsOnly = false,
     type_id = '',
   }: ListParams): Promise<BillListResult | null> {
     if (!this.checkDatabase()) return null;
@@ -253,6 +255,37 @@ export default class BillService extends Service {
       SELECT SUM(amount) FROM bill
       WHERE ${whereConditions.join(' AND ')} AND pay_type = ?
     `;
+
+    if (isTotalsOnly) {
+      // 仅汇总模式（/api/bill/data）：不查明细行、不查 COUNT(*)、不排序
+      if (!withSummary) {
+        this.logger.error('Service - Bill - list - isTotalsOnly requires withSummary');
+        return null;
+      }
+      try {
+        const [ expenseTotal = [], incomeTotal = [] ] = await Promise.all([
+          app.mysql.query<{ 'SUM(amount)': number }[]>(expenseSql, expenseParams),
+          app.mysql.query<{ 'SUM(amount)': number }[]>(inComeSql, incomeParams),
+        ]);
+        const normalizedExpenseTotal = expenseTotal.map((row: any) => ({
+          ...row,
+          'SUM(amount)': normalizeAmount(row['SUM(amount)']),
+        }));
+        const normalizedIncomeTotal = incomeTotal.map((row: any) => ({
+          ...row,
+          'SUM(amount)': normalizeAmount(row['SUM(amount)']),
+        }));
+        return {
+          result: [],
+          total: [],
+          expenseTotal: normalizedExpenseTotal,
+          incomeTotal: normalizedIncomeTotal,
+        };
+      } catch (error: any) {
+        this.logger.error('Service - Bill - list - Error:', error.message);
+        return null;
+      }
+    }
 
     try {
       // 默认返回汇总（兼容旧客户端）；后续页 withSummary=false 时只查分页列表与总数，跳过两次全量 SUM 聚合
