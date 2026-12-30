@@ -45,16 +45,20 @@ describe('test/app/service/note.test.ts', () => {
         assert(result.length === 0);
       });
 
-      it('should handle errors and return null', async () => {
+      it('should rethrow database errors so controller can return 500', async () => {
         mock(app, 'mysql', {
           query: async () => {
             throw new Error('Database error');
           },
         });
 
-        const result = await ctx.service.note.list(1);
-
-        assert(result === null);
+        let threw = false;
+        try {
+          await ctx.service.note.list(1);
+        } catch (e) {
+          threw = true;
+        }
+        assert(threw === true);
       });
     });
 

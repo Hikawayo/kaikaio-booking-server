@@ -21,7 +21,7 @@ export default class NoteService extends Service {
       return result as Note[];
     } catch (error: any) {
       this.logger.error(error);
-      return null;
+      throw error;
     }
   }
 

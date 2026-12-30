@@ -53,14 +53,22 @@ export default class NoteController extends Controller {
       } as ApiResponse;
       return;
     }
-    const list = await ctx.service.note.list(user_id);
-    ctx.body = {
-      code: 200,
-      msg: '请求成功',
-      data: {
-        list,
-      },
-    };
+    try {
+      const list = await ctx.service.note.list(user_id);
+      ctx.body = {
+        code: 200,
+        msg: '请求成功',
+        data: {
+          list,
+        },
+      };
+    } catch (error) {
+      ctx.body = {
+        code: 500,
+        msg: '系统错误',
+        data: null,
+      } as ApiResponse;
+    }
   }
 
   /**

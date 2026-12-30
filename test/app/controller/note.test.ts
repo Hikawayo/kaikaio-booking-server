@@ -50,6 +50,29 @@ describe('test/app/controller/note.test.ts', () => {
         assert(res.body.data.list.length === 0);
       });
 
+      it('should return 500 system error when database query fails', async () => {
+        const token = app.jwt.sign(
+          { id: 1, userid: 1, username: 'test' },
+          app.config.jwt.secret,
+          { expiresIn: '1h' }
+        );
+
+        mock(app, 'mysql', {
+          query: async () => {
+            throw new Error('Database error');
+          },
+        });
+
+        const res = await app.httpRequest()
+          .get('/api/note/list')
+          .set('Authorization', token);
+
+        assert(res.status === 200);
+        assert(res.body.code === 500);
+        assert(res.body.msg === '系统错误');
+        assert(res.body.data === null);
+      });
+
       it('should return 401 when no token', async () => {
         const res = await app.httpRequest()
           .get('/api/note/list');
