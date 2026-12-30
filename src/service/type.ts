@@ -64,13 +64,24 @@ export default class TypeService extends Service {
     try {
       const tx = await app.mysql.beginTransaction();
       try {
+        const rows: { name: string }[] = await tx.query(
+          'SELECT name FROM type WHERE id = ? AND user_id = ? AND is_delete = 0',
+          [ params.id, params.user_id ]
+        );
+        if (!rows || rows.length === 0) {
+          await tx.commit();
+          return { affectedRows: 0, insertId: 0 } as MysqlResult;
+        }
+        const oldName = rows[0].name;
         const sql = 'UPDATE type SET name = ?, type = ?, icon = ? WHERE id = ? AND user_id = ? AND is_delete = 0';
         const result = await tx.query(sql, [ params.name, params.type, params.icon, params.id, params.user_id ]);
-        // 同步历史账单上的分类名快照
-        await tx.query(
-          'UPDATE bill SET type_name = ?, version = version + 1 WHERE user_id = ? AND type_id = ?',
-          [ params.name, params.user_id, params.id ]
-        );
+        // 仅改名时同步活跃账单的分类名快照，不改动 version，回收站账单保留删除时快照
+        if (oldName !== params.name) {
+          await tx.query(
+            'UPDATE bill SET type_name = ? WHERE user_id = ? AND type_id = ? AND deleted_at IS NULL',
+            [ params.name, params.user_id, params.id ]
+          );
+        }
         await tx.commit();
         return result as unknown as MysqlResult;
       } catch (e) {

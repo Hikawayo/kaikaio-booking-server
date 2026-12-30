@@ -148,6 +148,7 @@ describe('test/app/controller/type.test.ts', () => {
         let rolledBack = 0;
         const fakeConn = {
           query: async (sql: string) => {
+            if (sql.includes('SELECT name FROM type')) return [{ name: '餐饮' }];
             if (sql.includes('UPDATE type')) return { affectedRows: 1 };
             return { affectedRows: 2 };
           },

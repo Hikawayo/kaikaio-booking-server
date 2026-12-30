@@ -73,13 +73,14 @@ describe('test/app/service/type.test.ts', () => {
      * 测试 update 方法：改名时同步历史账单快照
      */
     describe('update()', () => {
-      it('should update type and sync bill type_name in same transaction', async () => {
+      it('should update type and sync active bill snapshot without bumping version when name changes', async () => {
         const calls: { sql: string; params?: any[] }[] = [];
         let committed = 0;
         let rolledBack = 0;
         const fakeConn = {
           query: async (sql: string, params?: any[]) => {
             calls.push({ sql, params });
+            if (sql.includes('SELECT name')) return [ { name: '旧名' } ];
             if (sql.includes('UPDATE type')) return { affectedRows: 1 };
             return { affectedRows: 2 };
           },
@@ -100,11 +101,84 @@ describe('test/app/service/type.test.ts', () => {
 
         assert(result);
         assert.strictEqual((result as any).affectedRows, 1);
+        assert.strictEqual(calls.length, 3);
+        assert(calls[0].sql.includes('SELECT name FROM type'));
+        assert.deepEqual(calls[0].params, [ 5, 1 ]);
+        assert(calls[1].sql.includes('UPDATE type SET name = ?'));
+        assert.deepEqual(calls[1].params, [ '新餐饮', '1', 'icon-new', 5, 1 ]);
+        assert(calls[2].sql.includes('UPDATE bill SET type_name = ?'));
+        assert(calls[2].sql.includes('deleted_at IS NULL'));
+        assert(!calls[2].sql.includes('version'));
+        assert.deepEqual(calls[2].params, [ '新餐饮', 1, 5 ]);
+        assert.strictEqual(committed, 1);
+        assert.strictEqual(rolledBack, 0);
+      });
+
+      it('should only select and update type without syncing bill snapshot when name is unchanged', async () => {
+        const calls: { sql: string; params?: any[] }[] = [];
+        let committed = 0;
+        let rolledBack = 0;
+        const fakeConn = {
+          query: async (sql: string, params?: any[]) => {
+            calls.push({ sql, params });
+            if (sql.includes('SELECT name')) return [ { name: '餐饮' } ];
+            return { affectedRows: 1 };
+          },
+          commit: async () => { committed++; },
+          rollback: async () => { rolledBack++; },
+        };
+        mock(app, 'mysql', {
+          beginTransaction: async () => fakeConn,
+        });
+
+        const result = await ctx.service.type.update({
+          id: 5,
+          name: '餐饮',
+          type: '2',
+          icon: 'icon-new',
+          user_id: 1,
+        } as any);
+
+        assert(result);
+        assert.strictEqual((result as any).affectedRows, 1);
         assert.strictEqual(calls.length, 2);
-        assert(calls[0].sql.includes('UPDATE type SET name = ?'));
-        assert(calls[1].sql.includes('UPDATE bill SET type_name = ?'));
-        assert(calls[1].sql.includes('version = version + 1'));
-        assert.deepEqual(calls[1].params, [ '新餐饮', 1, 5 ]);
+        assert(calls[0].sql.includes('SELECT name FROM type'));
+        assert(calls[1].sql.includes('UPDATE type SET name = ?'));
+        assert(calls.every(c => !c.sql.includes('UPDATE bill')));
+        assert.strictEqual(committed, 1);
+        assert.strictEqual(rolledBack, 0);
+      });
+
+      it('should commit and return affectedRows 0 without any update when type does not exist', async () => {
+        const calls: { sql: string; params?: any[] }[] = [];
+        let committed = 0;
+        let rolledBack = 0;
+        const fakeConn = {
+          query: async (sql: string, params?: any[]) => {
+            calls.push({ sql, params });
+            return [];
+          },
+          commit: async () => { committed++; },
+          rollback: async () => { rolledBack++; },
+        };
+        mock(app, 'mysql', {
+          beginTransaction: async () => fakeConn,
+        });
+
+        const result = await ctx.service.type.update({
+          id: 5,
+          name: '新餐饮',
+          type: '1',
+          icon: 'icon-new',
+          user_id: 1,
+        } as any);
+
+        assert(result);
+        assert.strictEqual((result as any).affectedRows, 0);
+        assert.strictEqual((result as any).insertId, 0);
+        assert.strictEqual(calls.length, 1);
+        assert(calls[0].sql.includes('SELECT name FROM type'));
+        assert(calls.every(c => !c.sql.includes('UPDATE')));
         assert.strictEqual(committed, 1);
         assert.strictEqual(rolledBack, 0);
       });
@@ -114,6 +188,7 @@ describe('test/app/service/type.test.ts', () => {
         let rolledBack = 0;
         const fakeConn = {
           query: async (sql: string) => {
+            if (sql.includes('SELECT name')) return [ { name: '旧名' } ];
             if (sql.includes('UPDATE type')) return { affectedRows: 1 };
             throw new Error('bill sync failed');
           },
