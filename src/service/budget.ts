@@ -266,14 +266,15 @@ export default class BudgetService extends Service {
         `,
         [ user_id, safeBookId, month ]
       );
+      const fallback = await this.list(user_id, book_id);
+      if (!fallback) return null;
       if (!rows || rows.length === 0) {
-        const fallback = await this.list(user_id, book_id);
-        if (!fallback) return null;
         return { ...fallback, source: 'config' };
       }
 
+      // 快照按 key 合并默认配置：快照已覆盖的维度优先，缺失维度回退基础配置
       let totalBudget: any = null;
-      const categoryBudgets: any[] = [];
+      const snapshotCategories = new Map<number, any>();
       rows.forEach(row => {
         if (row.scope === 'total') {
           totalBudget = {
@@ -282,7 +283,7 @@ export default class BudgetService extends Service {
             updatedAt: Number(row.updated_at),
           };
         } else {
-          categoryBudgets.push({
+          snapshotCategories.set(Number(row.category_id), {
             id: row.id,
             categoryId: row.category_id,
             categoryName: row.category_name || '',
@@ -292,6 +293,33 @@ export default class BudgetService extends Service {
           });
         }
       });
+
+      if (!totalBudget && fallback.totalBudget) {
+        totalBudget = {
+          amount: Number(fallback.totalBudget.amount),
+          carriedIn: 0,
+          updatedAt: Number(fallback.totalBudget.updatedAt),
+        };
+      }
+
+      const categoryMap = new Map<number, any>();
+      fallback.categoryBudgets.forEach(item => {
+        const categoryId = Number(item.categoryId);
+        categoryMap.set(categoryId, {
+          id: item.id,
+          categoryId,
+          categoryName: item.categoryName || '',
+          amount: Number(item.amount),
+          carriedIn: 0,
+          updatedAt: Number(item.updatedAt),
+        });
+      });
+      snapshotCategories.forEach((item, categoryId) => {
+        categoryMap.set(categoryId, item);
+      });
+      const categoryBudgets = Array.from(categoryMap.values())
+        .sort((a, b) => Number(a.categoryId) - Number(b.categoryId));
+
       return { totalBudget, categoryBudgets, source: 'snapshot' };
     } catch (error: any) {
       this.logger.error('Service - Budget - getMonthlyConfig - Error:', error.message);
@@ -498,14 +526,13 @@ export default class BudgetService extends Service {
       const snapshotRows: any[] = await app.mysql.query(snapshotSql, [ user_id, safeBookId, startMonth, endMonth ]);
       const snapshotByMonth: Record<string, { amount: number; carriedIn: number }> = {};
       (snapshotRows || []).forEach(row => {
+        // 仅总预算快照可替代默认总预算；仅有分类快照时仍回退默认配置
+        if (row.scope !== 'total') return;
         const monthKey = String(row.month);
-        if (!snapshotByMonth[monthKey]) {
-          snapshotByMonth[monthKey] = { amount: 0, carriedIn: 0 };
-        }
-        if (row.scope === 'total') {
-          snapshotByMonth[monthKey].amount = Number(row.amount) || 0;
-          snapshotByMonth[monthKey].carriedIn = Number(row.carried_in) || 0;
-        }
+        snapshotByMonth[monthKey] = {
+          amount: Number(row.amount) || 0,
+          carriedIn: Number(row.carried_in) || 0,
+        };
       });
 
       // 历史无快照月份取当前默认配置（可接受的近似口径），仅在有缺失时查一次 list()
