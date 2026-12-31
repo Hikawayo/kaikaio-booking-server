@@ -160,6 +160,86 @@ describe('test/app/service/note.test.ts', () => {
 
         assert(result === null);
       });
+
+      it('should delete with base_version via parameterized query', async () => {
+        let capturedSql = '';
+        let capturedParams: any[] = [];
+        mock(app, 'mysql', {
+          query: async (sql: string, params: any[]) => {
+            capturedSql = sql.replace(/\s+/g, ' ').trim();
+            capturedParams = params;
+            return { affectedRows: 1 };
+          },
+        });
+
+        const result: any = await ctx.service.note.delete(1, 1, 3);
+
+        assert(capturedSql.includes('DELETE FROM note WHERE id = ? AND user_id = ? AND version = ?'));
+        assert.deepEqual(capturedParams, [ 1, 1, 3 ]);
+        assert(result);
+        assert(result.affectedRows === 1);
+      });
+
+      it('should return conflict with normalized current row when base_version mismatches', async () => {
+        let callCount = 0;
+        let selectSql = '';
+        let selectParams: any[] = [];
+        mock(app, 'mysql', {
+          query: async (sql: string, params: any[]) => {
+            callCount++;
+            if (callCount === 1) {
+              return { affectedRows: 0 };
+            }
+            selectSql = sql.replace(/\s+/g, ' ').trim();
+            selectParams = params;
+            return [
+              { id: 1, content: '其他设备', create_time: 1, update_time: 2, version: '1' },
+            ];
+          },
+        });
+
+        const result: any = await ctx.service.note.delete(1, 1, 3);
+
+        assert(selectSql.includes('SELECT id, content, create_time, update_time, version FROM note WHERE id = ? AND user_id = ? LIMIT 1'));
+        assert.deepEqual(selectParams, [ 1, 1 ]);
+        assert(result);
+        assert(result.status === 'conflict');
+        assert(result.current.id === 1);
+        assert(result.current.content === '其他设备');
+        assert(result.current.version === 1);
+        assert(typeof result.current.version === 'number');
+      });
+
+      it('should return not_found when base_version provided and row does not exist', async () => {
+        let callCount = 0;
+        mock(app, 'mysql', {
+          query: async () => {
+            callCount++;
+            if (callCount === 1) {
+              return { affectedRows: 0 };
+            }
+            return [];
+          },
+        });
+
+        const result: any = await ctx.service.note.delete(1, 1, 3);
+
+        assert(result);
+        assert(result.status === 'not_found');
+        assert(!('affectedRows' in result));
+      });
+
+      it('should return null when base_version query throws', async () => {
+        mock(app, 'mysql', {
+          query: async () => {
+            throw new Error('Database error');
+          },
+        });
+
+        const result = await ctx.service.note.delete(1, 1, 3);
+
+        assert(result === null);
+      });
     });
 
     /**

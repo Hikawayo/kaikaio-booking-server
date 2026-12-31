@@ -199,6 +199,9 @@ export default class NoteController extends Controller {
    *               id:
    *                 type: integer
    *                 description: 笔记ID
+   *               base_version:
+   *                 type: integer
+   *                 description: 乐观锁基准版本（可选；冲突返回业务码 409，data 为 { current: 笔记详情 }）
    *     responses:
    *       200:
    *         description: 删除成功
@@ -206,12 +209,15 @@ export default class NoteController extends Controller {
    *           application/json:
    *             schema:
    *               $ref: '#/components/schemas/ApiResponse'
+   *       409:
+   *         description: 笔记版本冲突，已被其他设备修改（业务码 409），data 为 { current: 笔记详情 }
    */
   async delete(): Promise<void> {
     const { ctx } = this;
     const { id } = ctx.request.body as { id: number };
+    const baseVersionResult = parseBaseVersion((ctx.request.body as any).base_version);
 
-    if (!id) {
+    if (!id || baseVersionResult.invalid) {
       ctx.body = {
         code: 400,
         msg: '参数错误',
@@ -230,8 +236,45 @@ export default class NoteController extends Controller {
         } as ApiResponse;
         return;
       }
-      const result = await ctx.service.note.delete(id, user_id);
-      if (!result) throw new Error();
+      const result = await ctx.service.note.delete(
+        id,
+        user_id,
+        baseVersionResult.provided ? baseVersionResult.value : undefined
+      );
+      if (result === null) {
+        ctx.body = {
+          code: 500,
+          msg: '系统错误',
+          data: null,
+        } as ApiResponse;
+        return;
+      }
+      if ('status' in result) {
+        if (result.status === 'conflict') {
+          ctx.body = {
+            code: 409,
+            msg: NOTE_CONFLICT_MSG,
+            data: { current: result.current },
+          } as ApiResponse;
+          return;
+        }
+        if (result.status === 'not_found') {
+          ctx.body = {
+            code: 404,
+            msg: '记录不存在或无权删除',
+            data: null,
+          } as ApiResponse;
+          return;
+        }
+      }
+      if (result.affectedRows === 0) {
+        ctx.body = {
+          code: 404,
+          msg: '记录不存在或无权删除',
+          data: null,
+        } as ApiResponse;
+        return;
+      }
       ctx.body = {
         code: 200,
         msg: '请求成功',

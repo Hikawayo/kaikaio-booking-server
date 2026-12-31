@@ -188,6 +188,141 @@ describe('test/app/controller/note.test.ts', () => {
         assert(res.body.msg === '请求成功');
       });
 
+      it('should return 404 when note does not exist without base_version', async () => {
+        const token = app.jwt.sign(
+          { id: 1, userid: 1, username: 'test' },
+          app.config.jwt.secret,
+          { expiresIn: '1h' }
+        );
+
+        mock(app, 'mysql', {
+          delete: async () => ({ affectedRows: 0 }),
+        });
+
+        const res = await app.httpRequest()
+          .post('/api/note/delete')
+          .set('Authorization', token)
+          .send({ id: 999 });
+
+        assert(res.status === 200);
+        assert(res.body.code === 404);
+        assert(res.body.msg === '记录不存在或无权删除');
+        assert(res.body.data === null);
+      });
+
+      it('should delete successfully with base_version and pass it as last param', async () => {
+        const token = app.jwt.sign(
+          { id: 1, userid: 1, username: 'test' },
+          app.config.jwt.secret,
+          { expiresIn: '1h' }
+        );
+        let deleteParams: any[] = [];
+        mock(app, 'mysql', {
+          query: async (sql: string, params: any[]) => {
+            if (typeof sql === 'string' && sql.includes('user_session')) return [];
+            deleteParams = params;
+            return { affectedRows: 1 };
+          },
+        });
+
+        const res = await app.httpRequest()
+          .post('/api/note/delete')
+          .set('Authorization', token)
+          .send({ id: 1, base_version: 3 });
+
+        assert(res.status === 200);
+        assert(res.body.code === 200);
+        assert(res.body.msg === '请求成功');
+        assert(deleteParams[deleteParams.length - 1] === 3);
+      });
+
+      it('should return 409 with current note when base_version conflicts on delete', async () => {
+        const token = app.jwt.sign(
+          { id: 1, userid: 1, username: 'test' },
+          app.config.jwt.secret,
+          { expiresIn: '1h' }
+        );
+        let callCount = 0;
+        mock(app, 'mysql', {
+          query: async (sql: string) => {
+            if (typeof sql === 'string' && sql.includes('user_session')) return [];
+            callCount++;
+            if (callCount === 1) {
+              return { affectedRows: 0 };
+            }
+            return [
+              { id: 1, content: 'x', create_time: 1, update_time: 2, version: 5 },
+            ];
+          },
+        });
+
+        const res = await app.httpRequest()
+          .post('/api/note/delete')
+          .set('Authorization', token)
+          .send({ id: 1, base_version: 3 });
+
+        assert(res.status === 200);
+        assert(res.body.code === 409);
+        assert(res.body.msg === '笔记已被其他设备修改，请刷新后重试');
+        assert(res.body.data.current.version === 5);
+      });
+
+      it('should return 404 when base_version provided but note does not exist on delete', async () => {
+        const token = app.jwt.sign(
+          { id: 1, userid: 1, username: 'test' },
+          app.config.jwt.secret,
+          { expiresIn: '1h' }
+        );
+        let callCount = 0;
+        mock(app, 'mysql', {
+          query: async (sql: string) => {
+            if (typeof sql === 'string' && sql.includes('user_session')) return [];
+            callCount++;
+            if (callCount === 1) {
+              return { affectedRows: 0 };
+            }
+            return [];
+          },
+        });
+
+        const res = await app.httpRequest()
+          .post('/api/note/delete')
+          .set('Authorization', token)
+          .send({ id: 1, base_version: 3 });
+
+        assert(res.status === 200);
+        assert(res.body.code === 404);
+        assert(res.body.msg === '记录不存在或无权删除');
+        assert(res.body.data === null);
+      });
+
+      it('should return 400 when base_version is invalid on delete', async () => {
+        const token = app.jwt.sign(
+          { id: 1, userid: 1, username: 'test' },
+          app.config.jwt.secret,
+          { expiresIn: '1h' }
+        );
+        let noteQueryCalled = false;
+        mock(app, 'mysql', {
+          query: async (sql: string) => {
+            // jwtErr 中间件的 user_session 查询先于 controller 执行，不计入
+            if (typeof sql === 'string' && sql.includes('user_session')) return [];
+            noteQueryCalled = true;
+            return { affectedRows: 1 };
+          },
+        });
+
+        const res = await app.httpRequest()
+          .post('/api/note/delete')
+          .set('Authorization', token)
+          .send({ id: 1, base_version: 'abc' });
+
+        assert(res.status === 200);
+        assert(res.body.code === 400);
+        assert(res.body.msg === '参数错误');
+        assert(noteQueryCalled === false);
+      });
+
       it('should return error on exception', async () => {
         const token = app.jwt.sign(
           { id: 1, userid: 1, username: 'test' },

@@ -56,15 +56,35 @@ export default class NoteService extends Service {
   }
 
   // 删除笔记
-  async delete(id: number, user_id: string | number): Promise<MysqlResult | null> {
+  async delete(id: number, user_id: string | number, base_version?: number): Promise<MysqlResult | NoteUpdateConflict | NoteUpdateNotFound | null> {
     if (!this.checkDatabase()) return null;
     const { app } = this;
+    const hasBaseVersion = base_version !== undefined && base_version !== null;
     try {
-      const result = await app.mysql.delete('note', {
-        id,
-        user_id,
-      });
-      return result;
+      if (!hasBaseVersion) {
+        const result = await app.mysql.delete('note', {
+          id,
+          user_id,
+        });
+        return result;
+      }
+      const result: any = await app.mysql.query(
+        'DELETE FROM note WHERE id = ? AND user_id = ? AND version = ?',
+        [ id, user_id, base_version ]
+      );
+      if (result.affectedRows > 0) {
+        return result;
+      }
+
+      // 带 base_version 且 affectedRows === 0：回查当前行区分冲突与不存在
+      const rows: any[] = await app.mysql.query(
+        'SELECT id, content, create_time, update_time, version FROM note WHERE id = ? AND user_id = ? LIMIT 1',
+        [ id, user_id ]
+      );
+      if (!rows || rows.length === 0) {
+        return { status: 'not_found' };
+      }
+      return { status: 'conflict', current: normalizeNoteRow(rows[0]) };
     } catch (error: any) {
       this.logger.error(error);
       return null;
