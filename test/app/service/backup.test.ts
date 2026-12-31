@@ -38,7 +38,7 @@ describe('test/app/service/backup.test.ts', () => {
               return [{ book_id: 5, month: '2026-03', scope: 'total', category_id: 0, amount: '5000.00', carried_in: '100.00', updated_at: 1750000000000 }];
             }
             if (sql.includes('FROM config_sync')) {
-              return [{ type: 'recurring_bill', config_id: 'cfg-1', payload: '{"name":"房租"}', deleted: 0, updated_at: 1750000000001 }];
+              return [{ type: 'recurring_bill', config_id: 'cfg-1', payload: '{"name":"房租"}', deleted: 0, updated_at: 1750000000001, rev: 12 }];
             }
             return [];
           },
@@ -69,6 +69,7 @@ describe('test/app/service/backup.test.ts', () => {
           payload: { name: '房租' },
           deleted: false,
           updated_at: 1750000000001,
+          rev: 12,
         });
         // 只导出活跃账单，不含回收站墓碑
         assert(sqls.some(sql => sql.includes('b.deleted_at IS NULL')));
@@ -226,6 +227,7 @@ describe('test/app/service/backup.test.ts', () => {
             if (sql.includes('FROM budget WHERE')) return [{ book_id: 0, scope: 'total', category_id: 0 }];
             if (sql.includes('FROM budget_monthly')) return [{ book_id: 0, month: '2026-03', scope: 'total', category_id: 0 }];
             if (sql.includes('FROM config_sync')) return [{ type: 'bill_template', config_id: 'tpl-1' }];
+            if (sql.startsWith('SELECT seq FROM sync_rev_seq')) return [{ seq: 42 }];
             if (sql.startsWith('INSERT INTO books')) return { insertId: 20, affectedRows: 1 };
             if (sql.startsWith('INSERT INTO type')) return { insertId: 30, affectedRows: 1 };
             if (sql.startsWith('UPDATE') || sql.startsWith('INSERT')) return { affectedRows: 1 };
@@ -269,7 +271,62 @@ describe('test/app/service/backup.test.ts', () => {
         const monthlyUpdate = queries.find(q => q.sql.startsWith('UPDATE budget_monthly SET amount'));
         assert(monthlyUpdate);
         assert.strictEqual(monthlyUpdate!.params[4], 0);
-        assert(queries.some(q => q.sql.startsWith('UPDATE config_sync SET payload')));
+        const configUpdate = queries.find(q => q.sql.startsWith('UPDATE config_sync SET payload'));
+        assert(configUpdate);
+        assert(configUpdate!.sql.includes('rev = ?'));
+        assert.strictEqual(configUpdate!.params[3], 42);
+        assert.deepStrictEqual(configUpdate!.params, [ '{"name":"早餐"}', 0, 1750000000400, 42, 1, 'bill_template', 'tpl-1' ]);
+      });
+
+      it('should write new rev from sync_rev_seq when inserting missing config_sync rows', async () => {
+        const queries: Array<{ sql: string; params: any[] }> = [];
+        let seq = 40;
+        const tx = {
+          query: async (sql: string, params: any[] = []) => {
+            queries.push({ sql, params });
+            if (sql.includes('FROM books WHERE')) return [{ id: 1, name: '旅行' }];
+            if (sql.includes('FROM type WHERE')) return [{ id: 2, name: '交通', type: 1 }];
+            if (sql.includes('SELECT client_local_id FROM bill')) return [];
+            if (sql.includes('FROM budget WHERE')) return [];
+            if (sql.includes('FROM budget_monthly')) return [];
+            if (sql.includes('FROM config_sync')) return [{ type: 'bill_template', config_id: 'tpl-other' }];
+            if (sql.startsWith('UPDATE sync_rev_seq')) {
+              seq += 1;
+              return { affectedRows: 1 };
+            }
+            if (sql.startsWith('SELECT seq FROM sync_rev_seq')) return [{ seq }];
+            if (sql.startsWith('INSERT INTO')) return { insertId: 20, affectedRows: 1 };
+            if (sql.startsWith('UPDATE')) return { affectedRows: 1 };
+            return [];
+          },
+          insert: async (_table: string, rows: any[]) => ({ affectedRows: rows.length }),
+          commit: async () => {},
+          rollback: async () => {},
+        };
+        mock(app, 'mysql', {
+          beginTransaction: async () => tx,
+        });
+
+        const backup = makeBackup([], {
+          budgets: [],
+          budget_monthly: [],
+          config_sync: [
+            { type: 'bill_template', config_id: 'tpl-1', payload: { name: '早餐' }, deleted: false, updated_at: 1750000000400 },
+            { type: 'recurring_bill', config_id: 'rec-1', payload: { name: '房租' }, deleted: false, updated_at: 1750000000500 },
+          ],
+        });
+
+        const summary = await ctx.service.backup.restoreData(1, backup, 'overwrite');
+
+        assert(summary);
+        assert.strictEqual(summary.config_sync.restored, 2);
+        assert.strictEqual(summary.config_sync.updated, 0);
+        const configInserts = queries.filter(q => q.sql.startsWith('INSERT INTO config_sync'));
+        assert.strictEqual(configInserts.length, 2);
+        assert(configInserts[0].sql.includes('(user_id, type, config_id, payload, deleted, updated_at, rev) VALUES (?, ?, ?, ?, ?, ?, ?)'));
+        assert.strictEqual(configInserts[0].params[6], 41);
+        assert.strictEqual(configInserts[1].params[6], 42);
+        assert(configInserts[0].params[6] < configInserts[1].params[6]);
       });
 
       it('恢复 budgets 时 book_name 为 null 的预算恢复进默认账本 0，具名预算正常恢复', async () => {

@@ -9,6 +9,7 @@ import {
 } from '../utils/billTransfer';
 import { normalizeAmount, normalizePayType } from './bill';
 import { MAX_BUDGET_AMOUNT } from './budget';
+import { nextRev } from './sync';
 
 export const BACKUP_FORMAT = 'kaikaio-booking-backup';
 export const BACKUP_VERSION = 1;
@@ -98,7 +99,7 @@ export default class BackupService extends Service {
           [ user_id ]
         ),
         app.mysql.query(
-          'SELECT type, config_id, payload, deleted, updated_at FROM config_sync WHERE user_id = ? ORDER BY rev ASC',
+          'SELECT type, config_id, payload, deleted, updated_at, rev FROM config_sync WHERE user_id = ? ORDER BY rev ASC',
           [ user_id ]
         ),
       ]);
@@ -156,6 +157,7 @@ export default class BackupService extends Service {
             payload: parsePayload(item.payload),
             deleted: Number(item.deleted) === 1,
             updated_at: toFiniteNumber(item.updated_at),
+            rev: toFiniteNumber(item.rev),
           })),
         },
       };
@@ -615,17 +617,19 @@ export default class BackupService extends Service {
             if (strategy === 'skip') {
               summary.config_sync.skipped++;
             } else {
+              const rev = await nextRev(tx);
               await tx.query(
-                'UPDATE config_sync SET payload = ?, deleted = ?, updated_at = ? WHERE user_id = ? AND type = ? AND config_id = ?',
-                [ payloadStr, deleted, updatedAt, user_id, type, configId ]
+                'UPDATE config_sync SET payload = ?, deleted = ?, updated_at = ?, rev = ? WHERE user_id = ? AND type = ? AND config_id = ?',
+                [ payloadStr, deleted, updatedAt, rev, user_id, type, configId ]
               );
               summary.config_sync.updated++;
             }
             continue;
           }
+          const rev = await nextRev(tx);
           await tx.query(
-            'INSERT INTO config_sync (user_id, type, config_id, payload, deleted, updated_at) VALUES (?, ?, ?, ?, ?, ?)',
-            [ user_id, type, configId, payloadStr, deleted, updatedAt ]
+            'INSERT INTO config_sync (user_id, type, config_id, payload, deleted, updated_at, rev) VALUES (?, ?, ?, ?, ?, ?, ?)',
+            [ user_id, type, configId, payloadStr, deleted, updatedAt, rev ]
           );
           configKeys.add(key);
           summary.config_sync.restored++;

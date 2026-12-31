@@ -23,6 +23,13 @@ interface SyncRow {
   updated_at: number | string;
 }
 
+// 从 sync_rev_seq 全局序列表取下一个 rev（同事务内自增后读回，行锁串行化并发 push）
+export async function nextRev(tx: any): Promise<number> {
+  await tx.query('UPDATE sync_rev_seq SET seq = seq + 1 WHERE id = 1');
+  const rows: any[] = await tx.query('SELECT seq FROM sync_rev_seq WHERE id = 1');
+  return Number(rows[0]?.seq ?? 0);
+}
+
 export default class SyncService extends Service {
   private checkDatabase(): boolean {
     if (!this.app.mysql) {
@@ -164,7 +171,7 @@ export default class SyncService extends Service {
             continue;
           }
 
-          const rev = await this.nextRev(tx);
+          const rev = await nextRev(tx);
           const payloadStr = payload === undefined || payload === null ? null : JSON.stringify(payload);
           const deletedFlag = deleted ? 1 : 0;
           upsertParams.push(user_id, type, config_id, payloadStr, deletedFlag, updated_at, rev);
@@ -229,13 +236,6 @@ export default class SyncService extends Service {
       this.logger.error('Service - Sync - push - Error:', error.message);
       return null;
     }
-  }
-
-  // 从 sync_rev_seq 全局序列表取下一个 rev（同事务内自增后读回，行锁串行化并发 push）
-  private async nextRev(tx: any): Promise<number> {
-    await tx.query('UPDATE sync_rev_seq SET seq = seq + 1 WHERE id = 1');
-    const rows: any[] = await tx.query('SELECT seq FROM sync_rev_seq WHERE id = 1');
-    return Number(rows[0]?.seq ?? 0);
   }
 
   private parsePayload(payload: string | null): any {
