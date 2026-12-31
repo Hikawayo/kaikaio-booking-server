@@ -92,10 +92,11 @@ export interface Book {
 // 笔记类型
 export interface Note {
   id?: number;
-  user_id: number;
+  user_id: string | number; // 生产列是 varchar(64)，JWT userid 是 Mongo ObjectId 字符串
   content: string;
   create_time?: number;
   update_time?: number;
+  version?: number; // 行版本号；update 调用时可传 base_version 承载入参（同 Bill.version 用法）
 }
 
 // JWT 解码后的用户信息

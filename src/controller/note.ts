@@ -1,5 +1,33 @@
 import { Controller } from 'egg';
-import { ApiResponse } from '../types';
+import { ApiResponse, Note } from '../types';
+
+const NOTE_CONFLICT_MSG = '笔记已被其他设备修改，请刷新后重试';
+
+interface BaseVersionParseResult {
+  provided: boolean;
+  invalid: boolean;
+  value?: number;
+}
+
+// base_version 解析：未提供/null/undefined 不校验；非整数或负数视为非法参数
+const parseBaseVersion = (raw: unknown): BaseVersionParseResult => {
+  if (raw === undefined || raw === null) {
+    return { provided: false, invalid: false };
+  }
+  if (typeof raw === 'number') {
+    if (Number.isSafeInteger(raw) && raw >= 0) {
+      return { provided: true, invalid: false, value: raw };
+    }
+    return { provided: true, invalid: true };
+  }
+  if (typeof raw === 'string' && /^\d+$/.test(raw)) {
+    const n = Number(raw);
+    if (Number.isSafeInteger(n)) {
+      return { provided: true, invalid: false, value: n };
+    }
+  }
+  return { provided: true, invalid: true };
+};
 
 export default class NoteController extends Controller {
   /**
@@ -39,6 +67,8 @@ export default class NoteController extends Controller {
    *                           create_time:
    *                             type: integer
    *                           update_time:
+   *                             type: integer
+   *                           version:
    *                             type: integer
    */
   async list(): Promise<void> {
@@ -122,17 +152,23 @@ export default class NoteController extends Controller {
         } as ApiResponse;
         return;
       }
+      const now = new Date().getTime();
       const result = await ctx.service.note.add({
         content: note,
-        create_time: new Date().getTime(),
-        update_time: new Date().getTime(),
+        create_time: now,
+        update_time: now,
         user_id,
       });
       if (!result) throw new Error();
       ctx.body = {
         code: 200,
         msg: '请求成功',
-        data: null,
+        data: {
+          id: result.insertId,
+          version: 0,
+          create_time: now,
+          update_time: now,
+        },
       } as ApiResponse;
     } catch (error) {
       ctx.body = {
@@ -234,6 +270,9 @@ export default class NoteController extends Controller {
    *               note:
    *                 type: string
    *                 description: 笔记内容
+   *               base_version:
+   *                 type: integer
+   *                 description: 乐观锁基准版本（可选；未传不校验；冲突返回业务码 409，data 为 { current: 笔记详情 }）
    *     responses:
    *       200:
    *         description: 更新成功
@@ -241,12 +280,15 @@ export default class NoteController extends Controller {
    *           application/json:
    *             schema:
    *               $ref: '#/components/schemas/ApiResponse'
+   *       409:
+   *         description: 笔记版本冲突，已被其他设备修改（业务码 409），data 为 { current: 笔记详情 }
    */
   async update(): Promise<void> {
     const { ctx } = this;
     const { id, note } = ctx.request.body as { id: number; note: string };
+    const baseVersionResult = parseBaseVersion((ctx.request.body as any).base_version);
 
-    if (!id) {
+    if (!id || baseVersionResult.invalid) {
       ctx.body = {
         code: 400,
         msg: '参数错误',
@@ -265,13 +307,37 @@ export default class NoteController extends Controller {
         } as ApiResponse;
         return;
       }
-      const result = await ctx.service.note.update({
-        id,
-        content: note,
-        update_time: new Date().getTime(),
-        user_id,
-      });
-      if (!result || result.affectedRows === 0) {
+      const updateTime = new Date().getTime();
+      const params: Note = { id, content: note, update_time: updateTime, user_id };
+      if (baseVersionResult.provided) params.version = baseVersionResult.value;
+      const result = await ctx.service.note.update(params);
+      if (result === null) {
+        ctx.body = {
+          code: 500,
+          msg: '系统错误',
+          data: null,
+        } as ApiResponse;
+        return;
+      }
+      if ('status' in result) {
+        if (result.status === 'conflict') {
+          ctx.body = {
+            code: 409,
+            msg: NOTE_CONFLICT_MSG,
+            data: { current: result.current },
+          } as ApiResponse;
+          return;
+        }
+        if (result.status === 'not_found') {
+          ctx.body = {
+            code: 404,
+            msg: '记录不存在或无权修改',
+            data: null,
+          } as ApiResponse;
+          return;
+        }
+      }
+      if (result.affectedRows === 0) {
         ctx.body = {
           code: 404,
           msg: '记录不存在或无权修改',
@@ -282,7 +348,11 @@ export default class NoteController extends Controller {
       ctx.body = {
         code: 200,
         msg: '请求成功',
-        data: null,
+        data: {
+          id,
+          update_time: updateTime,
+          ...(baseVersionResult.provided ? { version: baseVersionResult.value! + 1 } : {}),
+        },
       } as ApiResponse;
     } catch (error) {
       ctx.body = {

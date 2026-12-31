@@ -1,6 +1,22 @@
 import { Service } from 'egg';
 import { Note, MysqlResult } from '../types';
 
+export interface NoteUpdateConflict {
+  status: 'conflict';
+  current: Note;
+}
+
+export interface NoteUpdateNotFound {
+  status: 'not_found';
+}
+
+export type NoteUpdateResult = MysqlResult | NoteUpdateConflict | NoteUpdateNotFound;
+
+const normalizeNoteRow = (row: any): any => ({
+  ...row,
+  version: row.version !== undefined ? Number(row.version) || 0 : 0,
+});
+
 export default class NoteService extends Service {
   private checkDatabase(): boolean {
     if (!this.app.mysql) {
@@ -11,14 +27,15 @@ export default class NoteService extends Service {
   }
 
   // 获取笔记列表
-  async list(id: number): Promise<Note[] | null> {
+  async list(id: string | number): Promise<Note[] | null> {
     if (!this.checkDatabase()) return null;
     const { app } = this;
-    const QUERY_STR = 'id, content, create_time, update_time';
+    const QUERY_STR = 'id, content, create_time, update_time, version';
     const sql = 'SELECT ' + QUERY_STR + ' FROM note WHERE user_id = ? ORDER BY create_time DESC';
     try {
       const result = await app.mysql.query(sql, [ id ]);
-      return result as Note[];
+      const rows = result as any[];
+      return rows.map((row: any) => normalizeNoteRow(row));
     } catch (error: any) {
       this.logger.error(error);
       throw error;
@@ -39,7 +56,7 @@ export default class NoteService extends Service {
   }
 
   // 删除笔记
-  async delete(id: number, user_id: number): Promise<MysqlResult | null> {
+  async delete(id: number, user_id: string | number): Promise<MysqlResult | null> {
     if (!this.checkDatabase()) return null;
     const { app } = this;
     try {
@@ -55,30 +72,50 @@ export default class NoteService extends Service {
   }
 
   // 修改
-  async update(params: Note): Promise<MysqlResult | null> {
+  async update(params: Note): Promise<NoteUpdateResult | null> {
     if (!this.checkDatabase()) return null;
     const { app } = this;
+    const hasBaseVersion = params.version !== undefined && params.version !== null;
     try {
-      const updateRow: { content: string; update_time?: number } = {
-        content: params.content,
-      };
+      // 字段名硬编码，值全部走 ? 占位符
+      const setClauses: string[] = [ 'content = ?' ];
+      const values: any[] = [ params.content ];
       if (params.update_time !== undefined) {
-        updateRow.update_time = params.update_time;
+        setClauses.push('update_time = ?');
+        values.push(params.update_time);
       }
-      const result = await app.mysql.update(
-        'note',
-        updateRow,
-        {
-          where: {
-            id: params.id,
-            user_id: params.user_id,
-          },
-        }
+      setClauses.push('version = version + 1');
+
+      const whereSql = hasBaseVersion
+        ? 'WHERE id = ? AND user_id = ? AND version = ?'
+        : 'WHERE id = ? AND user_id = ?';
+      const sql = `UPDATE note SET ${setClauses.join(', ')} ${whereSql}`;
+      const queryParams: any[] = hasBaseVersion
+        ? [ ...values, params.id, params.user_id, params.version ]
+        : [ ...values, params.id, params.user_id ];
+
+      const result: any = await app.mysql.query(sql, queryParams);
+      if (result.affectedRows > 0) {
+        return result;
+      }
+
+      // affectedRows === 0
+      if (!hasBaseVersion) {
+        return result;
+      }
+
+      // 带 base_version：查当前行区分冲突与不存在
+      const currentRows: any[] = await app.mysql.query(
+        'SELECT id, content, create_time, update_time, version FROM note WHERE id = ? AND user_id = ? LIMIT 1',
+        [ params.id, params.user_id ]
       );
-      return result;
+      if (!currentRows || currentRows.length === 0) {
+        return { status: 'not_found' };
+      }
+      return { status: 'conflict', current: normalizeNoteRow(currentRows[0]) };
     } catch (error: any) {
       this.logger.error(error);
-      // 数据库异常向上抛，由 controller 统一回 500；仅 affectedRows === 0 表示未命中（404）
+      // 数据库异常向上抛，由 controller 统一回 500；仅 affectedRows === 0 表示未命中（404）或冲突
       throw error;
     }
   }
