@@ -481,11 +481,8 @@ describe('test/app/controller/user.test.ts', () => {
           get: async () => ({ id: 1, username: 'test', password: 'oldpass', user_id: 'remote-user-id' }),
           update: async () => ({ affectedRows: 1 }),
           query: async (sql: string, params: any[]) => {
-            if (sql.includes('FROM user_session_token t INNER JOIN user_session s') && sql.includes('t.session_id AS id')) {
-              assert.deepStrictEqual(params, [ tokenHash, 'remote-user-id' ]);
-              return [{ id: 10 }];
-            }
-            if (sql.includes('SELECT id FROM user_session WHERE user_id = ? AND token_hash = ?')) {
+            if (sql.includes('LEFT JOIN user_session_token t')) {
+              assert.deepStrictEqual(params, [ 'remote-user-id', tokenHash, tokenHash ]);
               return [{ id: 10 }];
             }
             if (sql.includes('UPDATE user_session SET revoked = 1')) {
@@ -505,9 +502,74 @@ describe('test/app/controller/user.test.ts', () => {
         assert(res.status === 200);
         assert(res.body.code === 200);
         assert(res.body.msg === '密码修改成功，其他设备已下线');
-        assert.deepStrictEqual(res.body.data, { revoked: 2 });
-        assert(revokeSql.includes('id NOT IN (?)'));
+        assert.deepStrictEqual(res.body.data, { revoked: 2, keptCurrent: true, failed: false });
+        assert(/id NOT IN \(\?+\)/.test(revokeSql));
         assert.deepStrictEqual(revokeParams, [ 'remote-user-id', 10 ]);
+      });
+
+      it('should tell user to re-login when current session is not registered (issue #59)', async () => {
+        const token = app.jwt.sign(
+          { id: 1, username: 'test', userid: 'remote-user-id' },
+          app.config.jwt.secret,
+          { expiresIn: '1h' }
+        );
+
+        mock(app, 'curl', async () => ({
+          status: 200,
+          data: { _id: 'remote-user-id', msg: 'success' },
+        }));
+
+        mock(app, 'mysql', {
+          get: async () => ({ id: 1, username: 'test', password: 'oldpass', user_id: 'remote-user-id' }),
+          update: async () => ({ affectedRows: 1 }),
+          query: async (sql: string) => {
+            if (sql.includes('UPDATE user_session SET revoked = 1')) {
+              return { affectedRows: 3 };
+            }
+            return [];
+          },
+        });
+
+        const res = await app.httpRequest()
+          .post('/api/user/modify_pass')
+          .set('Authorization', token)
+          .send({ oldPassword: 'oldpass', newPassword: 'newpass' });
+
+        assert(res.status === 200);
+        assert(res.body.code === 200);
+        assert(res.body.msg === '密码修改成功，请重新登录');
+        assert.deepStrictEqual(res.body.data, { revoked: 3, keptCurrent: false, failed: false });
+      });
+
+      it('should report revoke failure without failing password change (issue #59)', async () => {
+        const token = app.jwt.sign(
+          { id: 1, username: 'test', userid: 'remote-user-id' },
+          app.config.jwt.secret,
+          { expiresIn: '1h' }
+        );
+
+        mock(app, 'curl', async () => ({
+          status: 200,
+          data: { _id: 'remote-user-id', msg: 'success' },
+        }));
+
+        mock(app, 'mysql', {
+          get: async () => ({ id: 1, username: 'test', password: 'oldpass', user_id: 'remote-user-id' }),
+          update: async () => ({ affectedRows: 1 }),
+          query: async () => {
+            throw new Error('db error');
+          },
+        });
+
+        const res = await app.httpRequest()
+          .post('/api/user/modify_pass')
+          .set('Authorization', token)
+          .send({ oldPassword: 'oldpass', newPassword: 'newpass' });
+
+        assert(res.status === 200);
+        assert(res.body.code === 200);
+        assert(res.body.msg === '密码修改成功，但其他设备会话撤销失败，请手动退出全部设备');
+        assert.deepStrictEqual(res.body.data, { revoked: 0, keptCurrent: false, failed: true });
       });
 
       it('should not revoke sessions when remote changePassword fails (issue #59)', async () => {

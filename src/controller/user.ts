@@ -458,20 +458,26 @@ export default class UserController extends Controller {
         return;
       }
 
-      await ctx.service.user.modifyPass({
+      const localUpdated = await ctx.service.user.modifyPass({
         ...userInfo,
         password: newPassword,
       } as User);
+      if (!localUpdated) {
+        ctx.logger.warn('[modifyPass] local password sync failed, user_id=%s', user_id);
+      }
 
       // 改密成功后立即撤销该用户其他设备的会话，保留当前设备会话
-      const revoked = await ctx.service.session.revokeOthers(user_id, token);
+      const revokeResult = await ctx.service.session.revokeOthers(user_id, token);
+      const msg = revokeResult.failed
+        ? '密码修改成功，但其他设备会话撤销失败，请手动退出全部设备'
+        : revokeResult.keptCurrent
+          ? '密码修改成功，其他设备已下线'
+          : '密码修改成功，请重新登录';
 
       ctx.body = {
         code: 200,
-        msg: '密码修改成功，其他设备已下线',
-        data: {
-          revoked,
-        },
+        msg,
+        data: revokeResult,
       } as ApiResponse;
     } catch (error) {
       ctx.body = {

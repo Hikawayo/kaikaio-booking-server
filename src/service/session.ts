@@ -14,6 +14,12 @@ export interface UserSessionRow {
   revoked: number;
 }
 
+export interface RevokeOthersResult {
+  revoked: number;
+  keptCurrent: boolean;
+  failed: boolean;
+}
+
 const FALLBACK_TTL_HOURS = 8;
 
 export default class SessionService extends Service {
@@ -253,36 +259,23 @@ export default class SessionService extends Service {
     }
   }
 
-  // 撤销该用户除当前会话以外的其他未撤销会话；若当前 token 未命中已登记会话，则降级为撤销全部会话
-  async revokeOthers(userId: string | number, rawCurrentToken?: string | null): Promise<number> {
-    if (!userId || !this.checkDatabase()) return 0;
+  // 撤销该用户除当前会话以外的其他未撤销会话，返回撤销结果。
+  // 若当前 token 未命中任何已登记会话（如历史未登记 token），按 fail-closed 降级为撤销全部会话，
+  // 此时 keptCurrent=false，当前设备下次请求也会因会话全部撤销而返回 401，需要重新登录。
+  async revokeOthers(userId: string | number, rawCurrentToken?: string | null): Promise<RevokeOthersResult> {
+    if (!userId || !this.checkDatabase()) return { revoked: 0, keptCurrent: false, failed: true };
     const { app } = this;
     try {
       const keepIds = new Set<number>();
       const token = rawCurrentToken ? normalizeAccessToken(rawCurrentToken) : '';
       if (token) {
         const tokenHash = this.hashToken(token);
-        try {
-          const linkedRows: any = await app.mysql.query(
-            'SELECT DISTINCT t.session_id AS id FROM user_session_token t INNER JOIN user_session s ON s.id = t.session_id WHERE t.token_hash = ? AND s.user_id = ?',
-            [ tokenHash, String(userId) ]
-          );
-          if (Array.isArray(linkedRows)) {
-            for (const row of linkedRows) {
-              const sid = Number(row?.id);
-              if (Number.isInteger(sid) && sid > 0) keepIds.add(sid);
-            }
-          }
-        } catch (error: any) {
-          this.logger.error('Service - Session - revokeOthers linked - Error:', error.message);
-        }
-
-        const directRows: any = await app.mysql.query(
-          'SELECT id FROM user_session WHERE user_id = ? AND token_hash = ?',
-          [ String(userId), tokenHash ]
+        const rows: any = await app.mysql.query(
+          'SELECT DISTINCT s.id AS id FROM user_session s LEFT JOIN user_session_token t ON t.session_id = s.id WHERE s.user_id = ? AND (s.token_hash = ? OR t.token_hash = ?)',
+          [ String(userId), tokenHash, tokenHash ]
         );
-        if (Array.isArray(directRows)) {
-          for (const row of directRows) {
+        if (Array.isArray(rows)) {
+          for (const row of rows) {
             const sid = Number(row?.id);
             if (Number.isInteger(sid) && sid > 0) keepIds.add(sid);
           }
@@ -296,17 +289,17 @@ export default class SessionService extends Service {
           `UPDATE user_session SET revoked = 1 WHERE user_id = ? AND revoked = 0 AND id NOT IN (${placeholders})`,
           [ String(userId), ...ids ]
         );
-        return Number(result?.affectedRows || 0);
+        return { revoked: Number(result?.affectedRows || 0), keptCurrent: true, failed: false };
       }
 
       const result: any = await app.mysql.query(
         'UPDATE user_session SET revoked = 1 WHERE user_id = ? AND revoked = 0',
         [ String(userId) ]
       );
-      return Number(result?.affectedRows || 0);
+      return { revoked: Number(result?.affectedRows || 0), keptCurrent: false, failed: false };
     } catch (error: any) {
       this.logger.error('Service - Session - revokeOthers - Error:', error.message);
-      return 0;
+      return { revoked: 0, keptCurrent: false, failed: true };
     }
   }
 
